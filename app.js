@@ -61,6 +61,9 @@
     filter: "all",
     view: "notes",
     tagFilter: null,
+    // UX refresh P2 — composer mode. Session-only: loadWorkspace never
+    // restores it, so a reload always lands back in the normal list view.
+    composing: false,
     collapsed: [],
     plugins: { enabled: {}, settings: {} },
     // fabriX integration state. The sanitizer lives in integrations/fabrix/state.js;
@@ -173,10 +176,17 @@
     saveState: byId("save-state"),
     saveLabel: byId("save-label"),
     pinButton: byId("pin-note"),
+    starButton: byId("star-note"),
+    composeDone: byId("compose-done"),
+    emptyBack: byId("empty-back"),
+    eyebrowText: byId("eyebrow-text"),
+    appShell: document.querySelector(".app-shell"),
+    notesLayout: byId("notes-layout"),
     deleteButton: byId("delete-note"),
     search: byId("search-input"),
     sort: byId("sort-select"),
     listCount: byId("list-count"),
+    listFooterNote: byId("list-footer-note"),
     listHeading: byId("list-heading-label"),
     currentView: byId("current-view-label"),
     pageTitle: byId("page-title"),
@@ -185,6 +195,9 @@
     pluginSearch: byId("plugin-search"),
     pluginCategory: byId("plugin-category"),
     pluginCount: byId("plugin-count"),
+    pluginsCount: byId("plugins-count"),
+    featuredList: byId("plugin-featured-list"),
+    marketplaceFeaturedChip: byId("marketplace-featured-chip"),
     pluginsModal: byId("plugins-modal"),
     commandsModal: byId("commands-modal"),
     commandSearch: byId("command-search"),
@@ -264,7 +277,7 @@
       const nodes = [];
       for (const node of sourceNodes) {
         if (!node || typeof node.id !== "string" || ids.has(node.id) ||
-          !["text", "file", "link", "group"].includes(node.type) ||
+          !["text", "file", "link", "group", "web"].includes(node.type) ||
           !Number.isFinite(node.x) || !Number.isFinite(node.y) ||
           !Number.isFinite(node.width) || !Number.isFinite(node.height)) continue;
         const safeNode = {
@@ -290,6 +303,27 @@
             if (["https:", "http:"].includes(url.protocol)) safeNode.url = url.href;
           } catch {}
         }
+        if (node.type === "web") {
+          // UX refresh P4 — web windows. Two sources, each with its own cap:
+          // url ≤ 2000 chars, html ≤ 100,000 chars (same as text). Only
+          // http(s) URLs survive; anything else (javascript:, ftp:, relative,
+          // …) drops the card, and a web node with no usable source drops in
+          // the completeness check below. This runs on every load, so a
+          // board saved by an older build can never smuggle a bad embed in.
+          if (typeof node.title === "string" && node.title.trim()) safeNode.title = node.title.trim().slice(0, 200);
+          if (node.source === "url" && typeof node.url === "string" && node.url.length <= 2000) {
+            try {
+              const url = new URL(node.url);
+              if (["https:", "http:"].includes(url.protocol)) {
+                safeNode.source = "url";
+                safeNode.url = url.href;
+              }
+            } catch {}
+          } else if (node.source === "html" && typeof node.html === "string" && node.html.length <= 100_000) {
+            safeNode.source = "html";
+            safeNode.html = node.html;
+          }
+        }
         if (node.type === "group") {
           if (typeof node.label === "string") safeNode.label = node.label;
           if (typeof node.background === "string") safeNode.background = node.background;
@@ -297,7 +331,10 @@
         }
         if ((node.type === "text" && typeof safeNode.text !== "string") ||
           (node.type === "file" && typeof safeNode.file !== "string") ||
-          (node.type === "link" && typeof safeNode.url !== "string")) continue;
+          (node.type === "link" && typeof safeNode.url !== "string") ||
+          (node.type === "web" && (typeof safeNode.source !== "string" ||
+            (safeNode.source === "url" && typeof safeNode.url !== "string") ||
+            (safeNode.source === "html" && typeof safeNode.html !== "string")))) continue;
         ids.add(safeNode.id);
         nodes.push(safeNode);
       }
@@ -605,7 +642,7 @@
           ? parsed.savedAt
           : null,
         sort: SORTS.includes(parsed.sort) ? parsed.sort : "modified-desc",
-        filter: ["all", "pinned", "recent", "trash"].includes(parsed.filter) ? parsed.filter : "all",
+        filter: ["all", "favorites", "pinned", "recent", "trash"].includes(parsed.filter) ? parsed.filter : "all",
         view: parsed.view === "canvas" ? "canvas" : "notes",
         collapsed: Array.isArray(parsed.collapsed) ? parsed.collapsed.filter((id) => typeof id === "string") : [],
         tagFilter: typeof parsed.tagFilter === "string" ? parsed.tagFilter : null,
@@ -1050,6 +1087,9 @@
     }
     let notes = state.notes;
     if (state.filter === "pinned") notes = notes.filter((note) => note.pinned);
+    // UX refresh P2 — Favorites: starred lives in metadata.starred, set
+    // through updateNote; no top-level note field, no schema change.
+    if (state.filter === "favorites") notes = notes.filter((note) => note.metadata?.starred === true);
     if (state.filter === "recent") {
       notes = [...notes].sort((a, b) => timestamp(b.updatedAt) - timestamp(a.updatedAt)).slice(0, 5);
     }
@@ -1111,7 +1151,7 @@
     row.type = "button";
     row.className = `note-row${note.id === selectedNoteId ? " is-selected" : ""}`;
     row.dataset.noteId = note.id;
-    row.innerHTML = `<span class="note-row-titleline"><span class="note-row-title">${escapeText(note.title.trim() || "Untitled note")}</span>${note.pinned ? '<span class="note-row-pin" aria-label="Pinned">◆</span>' : ""}</span><span class="note-preview">${escapeText(preview)}</span><span class="note-row-time">${escapeText(formatRelative(note.updatedAt))}</span>`;
+    row.innerHTML = `<span class="note-row-titleline"><span class="note-row-title">${escapeText(note.title.trim() || "Untitled note")}</span>${note.pinned ? '<span class="note-row-pin" aria-label="Pinned">◆</span>' : ""}${note.metadata?.starred === true ? '<span class="note-row-star" aria-label="Favorite">★</span>' : ""}</span><span class="note-preview">${escapeText(preview)}</span><span class="note-row-time">${escapeText(formatRelative(note.updatedAt))}</span>`;
     // Phase 2 — ranked-search snippet with the match highlighted.
     const searchHit = lastSearchResults.get(note.id);
     if (searchHit?.snippet) {
@@ -1135,6 +1175,52 @@
     }
     row.addEventListener("click", () => selectNote(note.id));
     return row;
+  }
+
+  // UX refresh P2 — Favorites gallery card: title, two-line preview, date,
+  // and a star button to unstar without opening the note. Clicking the
+  // card itself opens the note in the editor, like a list row.
+  function renderFavoriteCard(note) {
+    const card = document.createElement("article");
+    card.className = "favorite-card";
+    card.dataset.noteId = note.id;
+    card.tabIndex = 0;
+    card.setAttribute("role", "button");
+    card.setAttribute("aria-label", `Open ${note.title.trim() || "Untitled note"}`);
+    const preview = note.body.trim().replace(/\s+/g, " ") || "A blank page, ready when you are.";
+    card.innerHTML = `<button type="button" class="favorite-card-star is-starred" aria-label="Remove ${escapeText(note.title.trim() || "Untitled note")} from favorites">★</button><span class="favorite-card-title">${escapeText(note.title.trim() || "Untitled note")}</span><span class="favorite-card-preview">${escapeText(preview)}</span><span class="favorite-card-time">${escapeText(formatRelative(note.updatedAt))}</span>`;
+    card.querySelector(".favorite-card-star").addEventListener("click", (event) => {
+      event.stopPropagation();
+      toggleStar(note.id);
+    });
+    card.addEventListener("click", () => selectNote(note.id));
+    card.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        selectNote(note.id);
+      }
+    });
+    return card;
+  }
+
+  // UX refresh P2 — star toggle. Starred is metadata.starred (boolean);
+  // unstar deletes the key via mergeNoteMetadata's null handling, so a
+  // starred note never carries a stale `starred: false`.
+  function toggleStar(noteId) {
+    const note = state.notes.find((item) => item.id === noteId);
+    if (!note) return;
+    const starred = note.metadata?.starred === true;
+    let updated;
+    try {
+      updated = updateNote(noteId, { metadata: { starred: starred ? null : true } });
+    } catch (error) {
+      if (/changed nothing/.test(error.message)) return;
+      throw error;
+    }
+    render();
+    persistWorkspace();
+    showToast(starred ? "Removed from favorites." : "Added to favorites ★");
+    return updated;
   }
 
   function renderTrashRow(note) {
@@ -1198,11 +1284,13 @@
     }
     byId("all-count").textContent = String(state.notes.length);
     byId("pinned-count").textContent = String(state.notes.filter((note) => note.pinned).length);
+    byId("favorites-count").textContent = String(state.notes.filter((note) => note.metadata?.starred === true).length);
     byId("trash-count").textContent = String(state.trash.length);
     ui.listHeading.textContent = "TRASH";
     if (!state.features.activeView) {
       ui.currentView.textContent = "Trash";
       ui.pageTitle.innerHTML = `Trash<span class="title-period">.</span>`;
+      byId("notes-heading").querySelector(".page-subtitle").textContent = "Deleted notes — restore or clear them for good.";
     }
   }
 
@@ -1214,7 +1302,16 @@
     const notes = visibleNotes();
     const folders = [...state.folders].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
     ui.noteList.replaceChildren();
-
+    // UX refresh P2 — the Pinned view is the dense "short list": title +
+    // time rows with a coral left bar (see styles.css .is-pinned-view).
+    ui.notesLayout?.classList.toggle("is-pinned-view", state.filter === "pinned");
+    // UX refresh P2 — Favorites renders as a gallery, not a list: the
+    // layout itself is the differentiation, so folder grouping is skipped.
+    const isFavorites = state.filter === "favorites";
+    ui.noteList.classList.toggle("favorites-gallery", isFavorites);
+    if (isFavorites) {
+      notes.forEach((note) => ui.noteList.append(renderFavoriteCard(note)));
+    } else {
     folders.forEach((folder) => {
       const folderNotes = notes.filter((note) => note.folderId === folder.id);
       const collapsed = state.collapsed.includes(folder.id);
@@ -1266,10 +1363,14 @@
       }
       rootNotes.forEach((note) => ui.noteList.append(renderNoteRow(note)));
     }
+    }
 
     const empty = notes.length === 0;
     ui.emptyState.hidden = !empty;
     ui.noteList.hidden = empty && folders.length === 0;
+    // UX refresh P2 — an empty gallery hides the (empty) grid so the
+    // empty state owns the panel.
+    if (isFavorites) ui.noteList.hidden = empty;
     // Phase 2 — ranked search also covers database rows and canvas titles;
     // those matches land here, below the note list.
     const existingExtras = ui.noteList.querySelector(".search-extras");
@@ -1302,25 +1403,37 @@
       }
     }
     ui.listCount.textContent = `${notes.length} ${notes.length === 1 ? "note" : "notes"}`;
+    // UX refresh P2 — the gallery has no folders, so the footer says so.
+    if (ui.listFooterNote) ui.listFooterNote.textContent = isFavorites ? "Starred notes only" : "Folders always come first";
+    const isFavoritesEmpty = empty && state.filter === "favorites" && !ui.search.value && !state.tagFilter;
     if (empty) {
-      ui.emptyTitle.textContent = ui.search.value ? "No matching notes" : state.tagFilter ? `Nothing tagged ${state.tagFilter}` : state.filter === "pinned" ? "Nothing pinned yet" : "No notes yet";
-      ui.emptyDescription.textContent = ui.search.value ? "Try a different search." : state.tagFilter ? "Add this tag to a note to see it here." : "Start with one small thought.";
-      ui.emptyCreate.hidden = Boolean(ui.search.value);
+      ui.emptyTitle.textContent = ui.search.value ? "No matching notes" : state.tagFilter ? `Nothing tagged ${state.tagFilter}` : state.filter === "pinned" ? "Nothing pinned yet" : isFavoritesEmpty ? "No favorites yet" : "No notes yet";
+      ui.emptyDescription.textContent = ui.search.value ? "Try a different search." : state.tagFilter ? "Add this tag to a note to see it here." : isFavoritesEmpty ? "Tap the ★ on a note you love." : "Start with one small thought.";
+      ui.emptyCreate.hidden = Boolean(ui.search.value) || isFavoritesEmpty;
+      if (ui.emptyBack) ui.emptyBack.hidden = !isFavoritesEmpty;
+    } else if (ui.emptyBack) {
+      ui.emptyBack.hidden = true;
     }
 
     byId("all-count").textContent = String(state.notes.length);
     byId("pinned-count").textContent = String(state.notes.filter((note) => note.pinned).length);
+    byId("favorites-count").textContent = String(state.notes.filter((note) => note.metadata?.starred === true).length);
     byId("trash-count").textContent = String(state.trash.length);
-    const labels = { all: ["All notes", "ALL NOTES"], pinned: ["Pinned", "PINNED"], recent: ["Recent notes", "RECENT NOTES"], trash: ["Trash", "TRASH"] };
+    const labels = { all: ["All notes", "ALL NOTES"], favorites: ["Favorites", "FAVORITES"], pinned: ["Pinned", "PINNED"], recent: ["Recent notes", "RECENT NOTES"], trash: ["Trash", "TRASH"] };
     const [label, heading] = labels[state.filter] ?? labels.all;
     const viewLabel = state.tagFilter ? `Tagged ${state.tagFilter}` : label;
     const featureViewOpen = Boolean(state.features.activeView);
     if (!featureViewOpen) {
       ui.currentView.textContent = state.view === "canvas" ? "Canvas" : viewLabel;
+      // UX refresh P2 — each notes filter gets its own subtitle, so the
+      // page reads differently even before the list does.
+      if (state.view === "notes") {
+        byId("notes-heading").querySelector(".page-subtitle").textContent = SECTION_COPY[state.filter]?.subtitle ?? SECTION_COPY.all.subtitle;
+      }
     }
     ui.listHeading.textContent = state.tagFilter ? `TAG ${state.tagFilter.toLocaleUpperCase()}` : heading;
     if (state.view === "notes" && !featureViewOpen) {
-      ui.pageTitle.innerHTML = `${state.tagFilter ? `Tag ${escapeText(state.tagFilter)}` : state.filter === "all" ? "Your notes" : escapeText(label)}<span class="title-period">.</span>`;
+      ui.pageTitle.innerHTML = `${state.tagFilter ? `Tag ${escapeText(state.tagFilter)}` : state.filter === "all" ? "Your notes" : escapeText(SECTION_COPY[state.filter]?.title ?? label)}<span class="title-period">.</span>`;
     }
   }
 
@@ -1379,6 +1492,66 @@
     ui.canvasNodes.querySelectorAll(".canvas-node").forEach((item) =>
       item.classList.toggle("is-selected", item.dataset.nodeId === selectedCanvasNodeId)
     );
+  }
+
+  // UX refresh P4 — web window helpers.
+  // Display title: the user's title, else the site's hostname, else a
+  // plain label for a pasted-HTML window.
+  function webNodeTitle(node) {
+    if (typeof node.title === "string" && node.title.trim()) return node.title.trim();
+    if (node.source === "url") {
+      try { return new URL(node.url).hostname; } catch { return node.url || "Web window"; }
+    }
+    return "Pasted HTML";
+  }
+
+  // The iframe is the confinement: the sandbox attribute does the work,
+  // the CSP frame-src list only gates which origins may be framed at all.
+  // URL windows get same-origin (so framed apps can work) but NEVER top
+  // navigation. HTML (srcdoc) windows get allow-scripts ONLY — never
+  // same-origin, which would hand pasted code the app's origin and its
+  // storage. No embed, of either kind, can reach app data.
+  function buildWebFrame(node) {
+    const frame = document.createElement("iframe");
+    frame.className = "canvas-web-frame";
+    frame.setAttribute("title", webNodeTitle(node));
+    if (node.source === "url") {
+      frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-popups allow-presentation");
+      frame.src = node.url;
+    } else {
+      frame.setAttribute("sandbox", "allow-scripts");
+      frame.srcdoc = node.html;
+    }
+    frame.addEventListener("load", () => probeWebFrameBlocked(frame, node));
+    return frame;
+  }
+
+  // Best-effort framing-refusal detection, same-origin only. A same-origin
+  // page that loaded exposes a real document; a frame the browser refused
+  // to load exposes nothing usable (null, or a document that never left
+  // about:blank). Cross-origin access throws by design — that tells us
+  // nothing about whether the site allowed framing, so those frames are
+  // left alone and the always-visible fallback line does the talking.
+  function probeWebFrameBlocked(frame, node) {
+    if (node.source !== "url") return;
+    let blocked = false;
+    try {
+      const doc = frame.contentDocument;
+      if (doc === null) blocked = true;
+      else if (doc && typeof doc.URL === "string" && doc.URL === "about:blank") blocked = true;
+    } catch {
+      return;
+    }
+    if (!blocked) return;
+    frame.closest(".canvas-node")?.classList.add("is-blocked");
+  }
+
+  function reloadWebNode(card, node) {
+    const body = card.querySelector(".canvas-web-body");
+    const old = body?.querySelector("iframe");
+    if (!body || !old) return;
+    card.classList.remove("is-blocked");
+    old.replaceWith(buildWebFrame(node));
   }
 
   function renderCanvas() {
@@ -1486,8 +1659,37 @@
       const handle = document.createElement("header");
       handle.className = "canvas-node-header canvas-node-drag-handle";
       const title = document.createElement("strong");
-      title.textContent = node.type === "text" ? "TEXT CARD" : node.type === "file" ? "NOTE REFERENCE" : node.type === "link" ? "WEB LINK" : "GROUP";
+      title.textContent = node.type === "text" ? "TEXT CARD" : node.type === "file" ? "NOTE REFERENCE" : node.type === "link" ? "WEB LINK" : node.type === "web" ? webNodeTitle(node).toUpperCase() : "GROUP";
+      title.title = node.type === "web" ? webNodeTitle(node) : "";
       handle.append(title);
+      if (node.type === "web") {
+        // UX refresh P4 — web window header tools. Open ↗ exists only for
+        // URL windows (a pasted-HTML window has nowhere to open to).
+        const tools = document.createElement("span");
+        tools.className = "canvas-web-tools";
+        if (node.source === "url") {
+          const open = document.createElement("a");
+          open.className = "canvas-web-open";
+          open.href = node.url;
+          open.target = "_blank";
+          open.rel = "noopener noreferrer";
+          open.textContent = "Open ↗";
+          open.setAttribute("aria-label", `Open ${webNodeTitle(node)} in a browser`);
+          tools.append(open);
+        }
+        const reload = document.createElement("button");
+        reload.type = "button";
+        reload.className = "canvas-web-reload";
+        reload.textContent = "↻";
+        reload.setAttribute("aria-label", "Reload web window");
+        reload.setAttribute("title", "Reload web window");
+        reload.addEventListener("click", (event) => {
+          event.stopPropagation();
+          reloadWebNode(card, node);
+        });
+        tools.append(reload);
+        handle.append(tools);
+      }
       const remove = document.createElement("button");
       remove.type = "button";
       remove.className = "canvas-node-remove";
@@ -1540,6 +1742,65 @@
         link.rel = "noopener noreferrer";
         link.textContent = node.url;
         card.append(link);
+        // UX refresh P4 — one click turns the dead anchor into a live web
+        // window (same URL, same card, now embedded).
+        const openLive = document.createElement("button");
+        openLive.type = "button";
+        openLive.className = "canvas-open-live";
+        openLive.textContent = "▶ Open live";
+        openLive.setAttribute("aria-label", "Open this link as a live web window");
+        openLive.addEventListener("click", (event) => {
+          event.stopPropagation();
+          node.type = "web";
+          node.source = "url";
+          if (typeof node.title !== "string" || !node.title.trim()) {
+            try { node.title = new URL(node.url).hostname; } catch { node.title = node.url; }
+          }
+          renderCanvas();
+          saveCanvasSoon();
+        });
+        card.append(openLive);
+      } else if (node.type === "web") {
+        const body = document.createElement("div");
+        body.className = "canvas-web-body";
+        body.append(buildWebFrame(node));
+        if (node.source === "url") {
+          // UX refresh P4 — framing refusals can't be detected reliably
+          // for cross-origin sites, so the graceful-degradation line is
+          // always present: the card is never a blank dead panel. (A
+          // same-origin refusal the browser does expose gets the stronger
+          // .canvas-web-blocked box via probeWebFrameBlocked.)
+          const blocked = document.createElement("div");
+          blocked.className = "canvas-web-blocked";
+          const blockedTitle = document.createElement("strong");
+          blockedTitle.textContent = "This site doesn't allow embedding.";
+          const blockedText = document.createElement("span");
+          blockedText.textContent = "Some sites refuse to load inside another page. The content is still one click away.";
+          const blockedOpen = document.createElement("a");
+          blockedOpen.className = "canvas-web-fallback-link";
+          blockedOpen.href = node.url;
+          blockedOpen.target = "_blank";
+          blockedOpen.rel = "noopener noreferrer";
+          blockedOpen.textContent = "Open in a browser ↗";
+          blocked.append(blockedTitle, blockedText, blockedOpen);
+          body.append(blocked);
+          const fallback = document.createElement("p");
+          fallback.className = "canvas-web-fallback";
+          // NB: the lead-in is a text node, not textContent — setting
+          // textContent and then appending children would drop the text
+          // in DOM shims that model textContent as a single string slot.
+          fallback.append(document.createTextNode("If this stays blank, the site doesn't allow embedding — "));
+          const fallbackOpen = document.createElement("a");
+          fallbackOpen.className = "canvas-web-fallback-link";
+          fallbackOpen.href = node.url;
+          fallbackOpen.target = "_blank";
+          fallbackOpen.rel = "noopener noreferrer";
+          fallbackOpen.textContent = "open it in a browser ↗";
+          fallback.append(fallbackOpen);
+          fallback.append(document.createTextNode(" instead."));
+          body.append(fallback);
+        }
+        card.append(body);
       } else {
         const label = document.createElement("input");
         label.className = "canvas-group-label";
@@ -1562,22 +1823,109 @@
     applyCanvasTransform();
   }
 
+  // UX refresh P1 — one accent color per section. This map is the single
+  // source of truth; CSS reads it through the --accent variable set by
+  // [data-section] on <html>. Light values are darkened for contrast on
+  // light surfaces. Unknown keys fall back to "all" (the brand cyan).
+  const SECTION_ACCENTS = Object.freeze({
+    all: { dark: "#54dce8", light: "#0b6d78" },
+    favorites: { dark: "#f5b83d", light: "#8a6100" },
+    pinned: { dark: "#ff755d", light: "#c9331c" },
+    recent: { dark: "#60d9b2", light: "#0d7a5c" },
+    trash: { dark: "#8299a1", light: "#526a73" },
+    compose: { dark: "#a78bfa", light: "#6d4fd0" },
+    canvas: { dark: "#f27fb0", light: "#c24a7e" },
+    database: { dark: "#6ea8ff", light: "#2058c9" },
+    graph: { dark: "#a3d65c", light: "#4e7a0e" },
+    capture: { dark: "#ff9a3d", light: "#b25a00" },
+    readlater: { dark: "#fb7185", light: "#c22a44" },
+    flashcards: { dark: "#d946ef", light: "#9728b2" },
+    power: { dark: "#818cf8", light: "#4a54c9" },
+    settings: { dark: "#94a3b8", light: "#54657a" },
+    plugins: { dark: "#4ade80", light: "#177a43" }
+  });
+
+  // UX refresh P2 — per-filter page copy: the title and subtitle are part
+  // of what makes each notes page read differently at a glance.
+  const SECTION_COPY = Object.freeze({
+    all: { label: "All notes", heading: "ALL NOTES", title: "Your notes", subtitle: "A home for the thoughts worth keeping." },
+    favorites: { label: "Favorites", heading: "FAVORITES", title: "Favorites", subtitle: "The notes you keep coming back to." },
+    pinned: { label: "Pinned", heading: "PINNED", title: "Pinned — your shortlist", subtitle: "The few things at the top of your day" },
+    recent: { label: "Recent notes", heading: "RECENT NOTES", title: "Recent notes", subtitle: "What you've touched lately." },
+    trash: { label: "Trash", heading: "TRASH", title: "Trash", subtitle: "Deleted notes — restore or clear them for good." }
+  });
+
+  function sectionForFilter(filter) {
+    if (filter === "favorites" || filter === "pinned" || filter === "recent" || filter === "trash") return filter;
+    return "all";
+  }
+
+  function currentSectionKey() {
+    if (state.view === "canvas") return "canvas";
+    return sectionForFilter(state.filter);
+  }
+
+  function applySection(key) {
+    const clean = SECTION_ACCENTS[key] ? key : "all";
+    document.documentElement.dataset.section = clean;
+    return clean;
+  }
+
+  let pluginModalPreviousSection = null;
+  let pluginModalOpener = null; // element that opened the modal, for focus restore on close
+
+  // UX refresh P1 — one-click light/dark toggle. Cycles explicit dark ↔
+  // light (a stored "system" value resolves to its effective theme first).
+  // Persists through the normal phase3 settings path.
+  function effectiveTheme() {
+    const stored = state.phase3?.settings?.theme;
+    if (stored === "system") {
+      try {
+        return window.matchMedia?.("(prefers-color-scheme: light)")?.matches ? "light" : "dark";
+      } catch {
+        return "dark";
+      }
+    }
+    return stored === "light" ? "light" : "dark";
+  }
+
+  function updateThemeToggle() {
+    const effective = effectiveTheme();
+    const glyph = byId("theme-toggle-glyph");
+    const label = byId("theme-toggle-label");
+    if (glyph) glyph.textContent = effective === "light" ? "☀" : "☾";
+    if (label) label.textContent = effective === "light" ? "Light" : "Dark";
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", effective === "light" ? "#f4f8f8" : "#07151d");
+  }
+
+  function toggleTheme() {
+    if (!state.phase3) return;
+    state.phase3.settings.theme = effectiveTheme() === "light" ? "dark" : "light";
+    window.xPinPhase3?.applyThemeSettings(document, state.phase3.settings);
+    updateThemeToggle();
+    persistWorkspace();
+    phase3UI?.renderPowerView();
+  }
+
   function switchView(view) {
     featureSuite?.deactivate();
     hideEdgeEditor();
     hidePhase2View();
     hidePhase3View();
     state.view = view === "canvas" ? "canvas" : "notes";
+    applySection(currentSectionKey());
     const isCanvas = state.view === "canvas";
-    ui.currentView.textContent = isCanvas ? "Canvas" : (state.tagFilter ? `Tagged ${state.tagFilter}` : state.filter === "all" ? "All notes" : state.filter === "pinned" ? "Pinned" : state.filter === "trash" ? "Trash" : "Recent notes");
+    const notesCopy = SECTION_COPY[state.filter] ?? SECTION_COPY.all;
+    ui.currentView.textContent = isCanvas ? "Canvas" : (state.tagFilter ? `Tagged ${state.tagFilter}` : notesCopy.label);
     byId("notes-toolbar").hidden = isCanvas;
     byId("notes-layout").hidden = isCanvas;
     ui.canvasView.hidden = !isCanvas;
     byId("new-folder").hidden = isCanvas;
-    ui.pageTitle.innerHTML = `${isCanvas ? "Canvas" : (state.tagFilter ? `Tag ${escapeText(state.tagFilter)}` : state.filter === "all" ? "Your notes" : escapeText(state.filter === "pinned" ? "Pinned" : state.filter === "trash" ? "Trash" : "Recent notes"))}<span class="title-period">.</span>`;
+    ui.pageTitle.innerHTML = `${isCanvas ? "Canvas" : (state.tagFilter ? `Tag ${escapeText(state.tagFilter)}` : escapeText(notesCopy.title))}<span class="title-period">.</span>`;
     byId("notes-heading").querySelector(".page-subtitle").textContent = isCanvas
       ? "Arrange notes, fragments, and links into a visual map."
-      : "A home for the thoughts worth keeping.";
+      : notesCopy.subtitle;
     document.querySelectorAll(".nav-item").forEach((button) => {
       button.classList.toggle("is-active", isCanvas
         ? button.dataset.view === "canvas"
@@ -1590,8 +1938,9 @@
 
   function makeCanvasNode(type, extras = {}) {
     const viewport = ui.canvasViewport.getBoundingClientRect();
-    const width = type === "group" ? 420 : 280;
-    const height = type === "group" ? 300 : 180;
+    // UX refresh P4 — web windows default to 480×360, big enough for a live page.
+    const width = type === "group" ? 420 : type === "web" ? 480 : 280;
+    const height = type === "group" ? 300 : type === "web" ? 360 : 180;
     const startX = Math.max(40, Math.round((viewport.width / 2 - canvasViewportState.x) / canvasViewportState.zoom - width / 2));
     const startY = Math.max(40, Math.round((viewport.height / 2 - canvasViewportState.y) / canvasViewportState.zoom - height / 2));
     const nodes = currentCanvas()?.nodes ?? [];
@@ -1641,7 +1990,7 @@
     if (!node) return;
     const label = node.type === "text"
       ? `“${node.text.trim().split("\n")[0].slice(0, 40) || "Text card"}”`
-      : node.type === "file" ? "this note reference" : node.type === "link" ? "this web link" : "this group";
+      : node.type === "file" ? "this note reference" : node.type === "link" ? "this web link" : node.type === "web" ? "this web window" : "this group";
     if (!window.confirm(`Remove ${label} from the board? This cannot be undone.`)) return;
     hideEdgeEditor();
     board.nodes = board.nodes.filter((item) => item.id !== nodeId);
@@ -1650,6 +1999,186 @@
     if (selectedCanvasEdgeId && !board.edges.some((edge) => edge.id === selectedCanvasEdgeId)) selectedCanvasEdgeId = null;
     renderCanvas();
     saveCanvasSoon();
+  }
+
+  // UX refresh P4 — "＋ Web" dialog: two tabs (URL / Paste HTML). Returns a
+  // promise resolving to the new node's { source, url?, html?, title? } or
+  // null on cancel. Validation happens here so a bad URL or oversize paste
+  // never reaches the board; the load-time sanitizer is the second line
+  // of defence.
+  function showWebWindowDialog() {
+    return new Promise((resolve) => {
+      const backdrop = document.createElement("div");
+      backdrop.className = "modal-backdrop xpin-dialog-backdrop";
+      const dialog = document.createElement("section");
+      dialog.className = "dialog xpin-dialog web-window-dialog";
+      dialog.setAttribute("role", "dialog");
+      dialog.setAttribute("aria-modal", "true");
+      dialog.setAttribute("aria-label", "Add a web window");
+      const header = document.createElement("header");
+      header.className = "dialog-header";
+      const titleEl = document.createElement("h2");
+      titleEl.textContent = "Add a web window";
+      header.append(titleEl);
+      const close = document.createElement("button");
+      close.type = "button";
+      close.className = "icon-button dialog-close";
+      close.setAttribute("aria-label", "Close dialog");
+      close.textContent = "×";
+      header.append(close);
+      dialog.append(header);
+
+      const tabs = document.createElement("div");
+      tabs.className = "web-dialog-tabs";
+      tabs.setAttribute("role", "tablist");
+      tabs.setAttribute("aria-label", "Web window source");
+      const urlTab = document.createElement("button");
+      urlTab.type = "button";
+      urlTab.className = "web-dialog-tab is-active";
+      urlTab.setAttribute("role", "tab");
+      urlTab.setAttribute("aria-selected", "true");
+      urlTab.dataset.webTab = "url";
+      urlTab.textContent = "Web address";
+      const htmlTab = document.createElement("button");
+      htmlTab.type = "button";
+      htmlTab.className = "web-dialog-tab";
+      htmlTab.setAttribute("role", "tab");
+      htmlTab.setAttribute("aria-selected", "false");
+      htmlTab.dataset.webTab = "html";
+      htmlTab.textContent = "Paste HTML";
+      tabs.append(urlTab, htmlTab);
+      dialog.append(tabs);
+
+      const urlPanel = document.createElement("div");
+      urlPanel.className = "web-dialog-panel";
+      urlPanel.dataset.webPanel = "url";
+      const urlLabel = document.createElement("label");
+      urlLabel.className = "xpin-dialog-label";
+      urlLabel.append(document.createTextNode("Web address"));
+      const urlInput = document.createElement("input");
+      urlInput.id = "web-url-input";
+      urlInput.className = "feature-input xpin-dialog-input";
+      urlInput.type = "url";
+      urlInput.placeholder = "https://example.com";
+      urlInput.maxLength = 2000;
+      urlLabel.append(urlInput);
+      urlPanel.append(urlLabel);
+      const urlTitleLabel = document.createElement("label");
+      urlTitleLabel.className = "xpin-dialog-label";
+      urlTitleLabel.append(document.createTextNode("Title (optional)"));
+      const urlTitle = document.createElement("input");
+      urlTitle.id = "web-url-title";
+      urlTitle.className = "feature-input xpin-dialog-input";
+      urlTitle.type = "text";
+      urlTitle.placeholder = "e.g. Project docs";
+      urlTitle.maxLength = 200;
+      urlTitleLabel.append(urlTitle);
+      urlPanel.append(urlTitleLabel);
+
+      const htmlPanel = document.createElement("div");
+      htmlPanel.className = "web-dialog-panel";
+      htmlPanel.dataset.webPanel = "html";
+      htmlPanel.hidden = true;
+      const htmlTitleLabel = document.createElement("label");
+      htmlTitleLabel.className = "xpin-dialog-label";
+      htmlTitleLabel.append(document.createTextNode("Title (optional)"));
+      const htmlTitle = document.createElement("input");
+      htmlTitle.id = "web-html-title";
+      htmlTitle.className = "feature-input xpin-dialog-input";
+      htmlTitle.type = "text";
+      htmlTitle.placeholder = "e.g. Button mockup";
+      htmlTitle.maxLength = 200;
+      htmlTitleLabel.append(htmlTitle);
+      htmlPanel.append(htmlTitleLabel);
+      const htmlLabel = document.createElement("label");
+      htmlLabel.className = "xpin-dialog-label";
+      htmlLabel.append(document.createTextNode("HTML to embed"));
+      const htmlInput = document.createElement("textarea");
+      htmlInput.id = "web-html-input";
+      htmlInput.className = "feature-input xpin-dialog-input";
+      htmlInput.rows = 8;
+      htmlInput.placeholder = "<h1>Hello</h1>";
+      htmlLabel.append(htmlInput);
+      htmlPanel.append(htmlLabel);
+      const note = document.createElement("p");
+      note.className = "web-dialog-note";
+      note.textContent = "Runs sandboxed — it can't reach your notes or account.";
+      htmlPanel.append(note);
+
+      dialog.append(urlPanel, htmlPanel);
+
+      const footer = document.createElement("footer");
+      footer.className = "dialog-footer";
+      const cancel = document.createElement("button");
+      cancel.type = "button";
+      cancel.className = "dialog-cancel";
+      cancel.textContent = "Cancel";
+      const confirm = document.createElement("button");
+      confirm.type = "button";
+      confirm.className = "dialog-done";
+      confirm.textContent = "Add web window";
+      footer.append(cancel, confirm);
+      dialog.append(footer);
+      backdrop.append(dialog);
+      document.body.append(backdrop);
+
+      let activeTab = "url";
+      const selectTab = (tab) => {
+        activeTab = tab;
+        urlTab.classList.toggle("is-active", tab === "url");
+        htmlTab.classList.toggle("is-active", tab === "html");
+        urlTab.setAttribute("aria-selected", String(tab === "url"));
+        htmlTab.setAttribute("aria-selected", String(tab === "html"));
+        urlPanel.hidden = tab !== "url";
+        htmlPanel.hidden = tab !== "html";
+        try { (tab === "url" ? urlInput : htmlInput).focus(); } catch { /* focus is best-effort */ }
+      };
+      urlTab.addEventListener("click", () => selectTab("url"));
+      htmlTab.addEventListener("click", () => selectTab("html"));
+
+      let done = false;
+      const finish = (result) => {
+        if (done) return;
+        done = true;
+        backdrop.remove();
+        resolve(result);
+      };
+      confirm.addEventListener("click", () => {
+        if (activeTab === "url") {
+          const raw = urlInput.value.trim();
+          if (!raw) return showToast("Enter a web address first.");
+          let url;
+          try {
+            url = new URL(raw);
+            if (!["http:", "https:"].includes(url.protocol)) throw new TypeError("Only http and https addresses can be embedded.");
+          } catch (error) {
+            showToast(error instanceof TypeError && /Only http/.test(error.message) ? error.message : "Enter a valid http or https address.");
+            return;
+          }
+          if (url.href.length > 2000) return showToast("That address is too long to embed (2000 characters max).");
+          const result = { source: "url", url: url.href };
+          const cleanTitle = urlTitle.value.trim();
+          if (cleanTitle) result.title = cleanTitle.slice(0, 200);
+          finish(result);
+        } else {
+          const html = htmlInput.value;
+          if (!html.trim()) return showToast("Paste some HTML first.");
+          if (html.length > 100_000) return showToast("Pasted HTML is limited to 100,000 characters.");
+          const result = { source: "html", html };
+          const cleanTitle = htmlTitle.value.trim();
+          if (cleanTitle) result.title = cleanTitle.slice(0, 200);
+          finish(result);
+        }
+      });
+      cancel.addEventListener("click", () => finish(null));
+      close.addEventListener("click", () => finish(null));
+      backdrop.addEventListener("click", (event) => { if (event.target === backdrop) finish(null); });
+      dialog.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") finish(null);
+        else if (event.key === "Enter" && event.target !== htmlInput) { event.preventDefault(); confirm.click(); }
+      });
+      try { urlInput.focus(); } catch { /* focus is best-effort */ }
+    });
   }
 
   function addCanvasEdge(fromNode, toNode) {
@@ -1941,7 +2470,10 @@
         (node.type === "file" && typeof node.file === "string" && node.file.length > 240) ||
         (node.type === "file" && typeof node.xPinNoteId === "string" && node.xPinNoteId.length > 100) ||
         (node.type === "group" && typeof node.label === "string" && node.label.length > 100) ||
-        (node.type === "group" && typeof node.background === "string" && node.background.length > 240))
+        (node.type === "group" && typeof node.background === "string" && node.background.length > 240) ||
+        (node.type === "web" && typeof node.url === "string" && node.url.length > 2000) ||
+        (node.type === "web" && typeof node.html === "string" && node.html.length > 100_000) ||
+        (node.type === "web" && typeof node.title === "string" && node.title.length > 200))
     ) || value.edges.some((edge) => edge && typeof edge.label === "string" && edge.label.length > 120)) {
       throw new TypeError("Canvas text fields exceed the supported size limits.");
     }
@@ -2719,6 +3251,11 @@
     ui.editorFields.hidden = !note;
     ui.editorEmpty.hidden = Boolean(note);
     ui.pinButton.disabled = !note;
+    // UX refresh P2 — star reflects metadata.starred, not a top-level field.
+    ui.starButton.disabled = !note;
+    ui.starButton.classList.toggle("is-starred", note?.metadata?.starred === true);
+    ui.starButton.setAttribute("aria-label", note?.metadata?.starred === true ? "Remove from favorites" : "Add to favorites");
+    ui.starButton.title = note?.metadata?.starred === true ? "Remove from favorites" : "Add to favorites";
     ui.deleteButton.disabled = !note;
     byId("create-child-page").disabled = !note;
     byId("insert-synced-block").disabled = !note && state.notes.length === 0;
@@ -3112,6 +3649,12 @@
     pluginManager.panels().forEach((panel) => {
       const wrapper = document.createElement("section");
       wrapper.className = "plugin-panel-wrap";
+      // UX refresh P3 — say plainly that this panel comes from a plugin.
+      const pluginName = pluginManager.plugins().find((item) => item.id === panel.pluginId)?.name ?? panel.pluginId;
+      const kicker = document.createElement("div");
+      kicker.className = "plugin-panel-kicker";
+      kicker.textContent = `FROM THE ${pluginName.toUpperCase()} PLUGIN`;
+      wrapper.append(kicker);
       const heading = document.createElement("h2");
       heading.textContent = panel.title;
       wrapper.append(heading);
@@ -3683,7 +4226,10 @@
     });
     persistWorkspace();
     renderPluginManager();
-    showToast(`${plugin.manifest.name} was imported and is waiting for your review.`);
+    const importWhere = primarySurfaceToast(capabilitySurfaceKeys(plugin.manifest.permissions));
+    showToast(importWhere
+      ? `${plugin.manifest.name} was imported and is waiting for your review — once approved, find it ${importWhere}.`
+      : `${plugin.manifest.name} was imported and is waiting for your review.`);
   }
 
   /* ---------------- Marketplace browser ----------------
@@ -3703,6 +4249,15 @@
   const MARKETPLACE_SIGNATURE_KEY_ID = "xpin-marketplace-1";
   let marketplaceEntries = [];
   let marketplaceNotice = "";
+  // UX refresh P3 — Plugin Hub featured row: the three most visible/fun OEM
+  // plugins, shown at the top of the catalogue. Install uses the exact
+  // marketplace path (installMarketplacePlugin → review queue); nothing here
+  // installs or approves anything on its own.
+  const FEATURED_PLUGIN_IDS = ["pomodoro-focus", "daily-goal", "note-streak"];
+  let featuredEntries = null; // directory entries for the featured three, once loaded
+  let featuredLoadStarted = false;
+  let featuredLoadError = false;
+  let marketplaceFeaturedOnly = false; // ★ Featured chip on the Marketplace tab
 
   function marketplaceB64ToBytes(value) {
     const binary = atob(value);
@@ -3910,7 +4465,8 @@
     }
     const installed = new Map(state.extensions.map((item) => [item.manifest.id, item.manifest.version]));
     const matches = marketplaceEntries.filter((entry) =>
-      !query || `${entry.name} ${entry.description ?? ""} ${entry.id}`.toLocaleLowerCase().includes(query)
+      (!marketplaceFeaturedOnly || FEATURED_PLUGIN_IDS.includes(entry.id)) &&
+      (!query || `${entry.name} ${entry.description ?? ""} ${entry.id}`.toLocaleLowerCase().includes(query))
     );
     if (problems.length) {
       const unverified = problems.some((problem) => /unverified/.test(problem));
@@ -3949,6 +4505,13 @@
         badge.textContent = cap;
         caps.append(badge);
       }
+      const surfaceText = surfaceLine(capabilitySurfaceKeys(entry.capabilities));
+      let surface = null;
+      if (surfaceText) {
+        surface = document.createElement("small");
+        surface.className = "marketplace-surface";
+        surface.textContent = surfaceText;
+      }
       const actions = document.createElement("div");
       actions.className = "marketplace-card-actions";
       const button = document.createElement("button");
@@ -3978,10 +4541,13 @@
       }
       actions.append(button);
       card.append(head, description, meta, caps, actions);
+      if (surface) card.append(surface);
       if (changelog) card.append(changelog);
       list.append(card);
     }
     marketplaceNotice = problems.join("; ");
+    // The catalogue's Featured row prefers these entries when loaded.
+    renderFeaturedPlugins();
   }
 
   async function installMarketplacePlugin(entry, { update = false } = {}) {
@@ -4168,7 +4734,177 @@
     showToast(`${plugin.manifest.name} was removed.`);
   }
 
+  // UX refresh P3 — "Shows up as": where a plugin appears once it runs.
+  // Surfaces are derived from what the plugin actually registered while
+  // active (panels / status items / commands); the static map below is the
+  // fallback for built-ins that are currently disabled (their registrations
+  // are gone until they are enabled again). Imported plugins fall back to
+  // the capabilities they declared in their manifest.
+  const PLUGIN_SURFACE_COPY = {
+    panel: { line: "a panel under the editor", toast: "in the panel under the editor" },
+    status: { line: "an item in the status bar", toast: "in the status bar" },
+    commands: { line: "commands in ⌘P", toast: "in ⌘P" },
+    notify: { line: "toasts", toast: "as a toast" }
+  };
+  const PLUGIN_SURFACE_ORDER = ["panel", "status", "commands", "notify"];
+  const BUILTIN_PLUGIN_SURFACES = {
+    "command-palette": ["commands"],
+    "daily-notes": ["commands"],
+    "templates": ["commands"],
+    "backlinks": ["panel"],
+    "tags": ["panel"],
+    "outline": ["panel"],
+    "word-count": ["status"]
+  };
+  function pluginSurfaceKeys(pluginId) {
+    const live = new Set();
+    if (pluginManager) {
+      for (const panel of pluginManager.panels()) if (panel.pluginId === pluginId) live.add("panel");
+      for (const item of pluginManager.statusItems()) if (item.pluginId === pluginId) live.add("status");
+      for (const command of pluginManager.commands()) if (command.pluginId === pluginId) live.add("commands");
+    }
+    if (live.size) return PLUGIN_SURFACE_ORDER.filter((key) => live.has(key));
+    return BUILTIN_PLUGIN_SURFACES[pluginId] ?? [];
+  }
+  function capabilitySurfaceKeys(capabilities) {
+    const caps = new Set(capabilities ?? []);
+    const keys = [];
+    if (caps.has("ui:status")) keys.push("status");
+    if (caps.has("commands:register")) keys.push("commands");
+    if (caps.has("ui:notify")) keys.push("notify");
+    return keys;
+  }
+  function extensionSurfaceKeys(sourcePlugin) {
+    const live = new Set(capabilitySurfaceKeys(sourcePlugin.manifest.permissions));
+    for (const command of extensionCommands.values()) {
+      if (command.pluginId === sourcePlugin.manifest.id) live.add("commands");
+    }
+    for (const item of extensionStatusItems.values()) {
+      if (item.pluginId === sourcePlugin.manifest.id) live.add("status");
+    }
+    return PLUGIN_SURFACE_ORDER.filter((key) => live.has(key));
+  }
+  function surfaceLine(keys) {
+    if (!keys.length) return null;
+    const lines = keys.map((key) => PLUGIN_SURFACE_COPY[key].line);
+    return `Shows up as: ${lines.length > 1 ? `${lines.slice(0, -1).join(", ")}, plus ${lines[lines.length - 1]}` : lines[0]}.`;
+  }
+  function primarySurfaceToast(keys) {
+    return keys.length ? PLUGIN_SURFACE_COPY[keys[0]].toast : null;
+  }
+
+  // UX refresh P3 — Featured row. Loads the default directory index the
+  // same way the Marketplace tab does (cached, Ed25519-verified) and only
+  // while the Plugins modal is open, so opening the modal is the only thing
+  // that ever fetches. A failed load just shows a quiet note, never an
+  // error toast — the Marketplace tab stays the fallback.
+  async function loadFeaturedEntries() {
+    if (featuredLoadStarted) return;
+    featuredLoadStarted = true;
+    try {
+      const dirUrl = MARKETPLACE_DEFAULT_DIR;
+      let index = null;
+      const cached = readMarketplaceCache(dirUrl);
+      if (cached) {
+        const verification = await verifyMarketplaceIndex(cached);
+        if (verification.ok) index = cached;
+      }
+      if (!index) index = await fetchMarketplaceIndex(dirUrl);
+      featuredEntries = (index.plugins ?? [])
+        .filter((entry) => FEATURED_PLUGIN_IDS.includes(entry.id))
+        .map((entry) => ({ ...entry, dirUrl }));
+    } catch {
+      featuredEntries = [];
+      featuredLoadError = true;
+    }
+    renderFeaturedPlugins();
+  }
+
+  function renderFeaturedPlugins() {
+    if (!ui.featuredList) return;
+    // Prefer the Marketplace tab's entries when they are already loaded;
+    // otherwise use the featured loader's own copy.
+    const source = marketplaceEntries.length ? marketplaceEntries : featuredEntries;
+    ui.featuredList.replaceChildren();
+    if (!source) {
+      if (ui.pluginsModal.hidden) return; // don't fetch until the user opens Plugins
+      const note = document.createElement("p");
+      note.className = "plugin-featured-note";
+      note.textContent = "Loading featured plugins…";
+      ui.featuredList.append(note);
+      loadFeaturedEntries();
+      return;
+    }
+    if (!source.length) {
+      const note = document.createElement("p");
+      note.className = "plugin-featured-note";
+      // Build from text nodes (not textContent + append): setting
+      // textContent then appending would drop the text in some DOMs.
+      note.append(document.createTextNode(featuredLoadError
+        ? "Featured plugins couldn't be loaded — browse the Marketplace tab instead."
+        : "No featured plugins listed in this directory yet."));
+      if (featuredLoadError) {
+        // Offline on first open is not permanent: let the user retry
+        // without reopening the modal.
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.className = "editor-tool-button plugin-featured-retry";
+        retry.textContent = "Try again";
+        retry.addEventListener("click", () => {
+          featuredLoadStarted = false;
+          featuredEntries = null;
+          featuredLoadError = false;
+          renderFeaturedPlugins();
+        });
+        note.append(document.createTextNode(" "), retry);
+      }
+      ui.featuredList.append(note);
+      return;
+    }
+    const installed = new Map(state.extensions.map((item) => [item.manifest.id, item]));
+    FEATURED_PLUGIN_IDS.forEach((id) => {
+      const entry = source.find((item) => item.id === id);
+      if (!entry) return;
+      const card = document.createElement("article");
+      card.className = "plugin-featured-card";
+      const name = document.createElement("strong");
+      name.textContent = entry.name || entry.id;
+      const description = document.createElement("p");
+      description.textContent = entry.description || "No description.";
+      card.append(name, description);
+      const surfaceText = surfaceLine(capabilitySurfaceKeys(entry.capabilities));
+      if (surfaceText) {
+        const surface = document.createElement("small");
+        surface.className = "plugin-surface";
+        surface.textContent = surfaceText;
+        card.append(surface);
+      }
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "editor-tool-button plugin-featured-install";
+      const installedRecord = installed.get(entry.id);
+      const updateAvailable = installedRecord &&
+        comparePluginVersions(entry.version, installedRecord.manifest.version) > 0;
+      if (installedRecord && !updateAvailable) {
+        button.disabled = true;
+        button.textContent = installedRecord.reviewStatus === "pending"
+          ? "Pending review"
+          : `Installed (v${installedRecord.manifest.version})`;
+      } else if (updateAvailable) {
+        button.textContent = `Update available (v${entry.version})`;
+        button.addEventListener("click", () => installMarketplacePlugin(entry, { update: true }));
+      } else {
+        button.textContent = "Install";
+        button.setAttribute("aria-label", `Install ${entry.name || entry.id}`);
+        button.addEventListener("click", () => installMarketplacePlugin(entry));
+      }
+      card.append(button);
+      ui.featuredList.append(card);
+    });
+  }
+
   function renderPluginManager() {
+    renderFeaturedPlugins();
     ui.pluginList.replaceChildren();
     const query = ui.pluginSearch.value.trim().toLocaleLowerCase();
     const category = ui.pluginCategory.value;
@@ -4189,6 +4925,13 @@
       const version = document.createElement("small");
       version.textContent = `${plugin.category.toLocaleUpperCase()} · BUILT-IN · v${plugin.version}`;
       details.append(name, description, version);
+      const surfaceText = surfaceLine(pluginSurfaceKeys(plugin.id));
+      if (surfaceText) {
+        const surface = document.createElement("small");
+        surface.className = "plugin-surface";
+        surface.textContent = surfaceText;
+        details.append(surface);
+      }
       const toggle = document.createElement("button");
       toggle.type = "button";
       toggle.className = `plugin-toggle${plugin.active ? " is-enabled" : ""}`;
@@ -4199,8 +4942,13 @@
       toggle.innerHTML = `<span></span>`;
       toggle.addEventListener("click", async () => {
         toggle.disabled = true;
+        const enabling = !plugin.active;
         try {
-          await pluginManager.setEnabled(plugin.id, !plugin.active);
+          await pluginManager.setEnabled(plugin.id, enabling);
+          if (enabling) {
+            const where = primarySurfaceToast(pluginSurfaceKeys(plugin.id));
+            showToast(where ? `${plugin.name} enabled — find it ${where}.` : `${plugin.name} enabled.`);
+          }
           if (plugin.id === "tags" && plugin.active) {
             state.tagFilter = null;
             persistWorkspace();
@@ -4257,6 +5005,13 @@
         ? `GRANTED: ${sourcePlugin.grants.length ? sourcePlugin.grants.join(", ") : "no capabilities"}`
         : `REQUESTED: ${sourcePlugin.manifest.permissions.length ? sourcePlugin.manifest.permissions.join(", ") : "no capabilities"}`;
       details.append(titleLine, description, provenance, permissions);
+      const importedSurfaceText = surfaceLine(extensionSurfaceKeys(sourcePlugin));
+      if (importedSurfaceText) {
+        const surface = document.createElement("small");
+        surface.className = "plugin-surface";
+        surface.textContent = importedSurfaceText;
+        details.append(surface);
+      }
       if (sourcePlugin.reviewReason) {
         const reason = document.createElement("small");
         reason.className = "plugin-review-reason";
@@ -4324,7 +5079,8 @@
             sourcePlugin.enabled = true;
             persistWorkspace();
             renderPluginManager();
-            showToast(`${plugin.name} is enabled.`);
+            const where = primarySurfaceToast(extensionSurfaceKeys(sourcePlugin));
+            showToast(where ? `${plugin.name} enabled — find it ${where}.` : `${plugin.name} is enabled.`);
           } catch (error) {
             sourcePlugin.enabled = false;
             persistWorkspace();
@@ -4369,11 +5125,19 @@
     }
     const enabled = (pluginManager?.plugins() ?? []).filter((plugin) => plugin.active).length + activeExtensions.size;
     ui.pluginCount.textContent = `${enabled} ${enabled === 1 ? "feature" : "features"} enabled`;
+    if (ui.pluginsCount) ui.pluginsCount.textContent = String(enabled);
   }
 
   function openPluginManager() {
-    renderPluginManager();
+    pluginModalPreviousSection = document.documentElement.dataset.section || currentSectionKey();
+    // UX refresh P3 — remember the opener so closing the modal returns
+    // focus to it (sidebar item, topbar button, or palette command);
+    // a detached opener falls back to the topbar button.
+    const opener = document.activeElement;
+    pluginModalOpener = opener && typeof opener.focus === "function" ? opener : null;
+    applySection("plugins");
     ui.pluginsModal.hidden = false;
+    renderPluginManager();
     document.body.classList.add("modal-open");
     byId("open-plugins").setAttribute("aria-expanded", "true");
     ui.pluginsModal.querySelector(".dialog-close").focus();
@@ -4383,8 +5147,14 @@
     dialog.hidden = true;
     syncModalOpenClass();
     if (dialog === ui.pluginsModal) {
+      applySection(pluginModalPreviousSection || currentSectionKey());
+      pluginModalPreviousSection = null;
+      const opener = pluginModalOpener;
+      pluginModalOpener = null;
+      const openerConnected = !opener || typeof opener.isConnected !== "boolean" || opener.isConnected;
       byId("open-plugins").setAttribute("aria-expanded", "false");
-      byId("open-plugins").focus();
+      if (opener && openerConnected) opener.focus();
+      else byId("open-plugins").focus();
     } else {
       byId("open-commands").setAttribute("aria-expanded", "false");
       byId("open-commands").focus();
@@ -4625,6 +5395,17 @@
     renderPluginPanels();
     renderEditorStatus();
     updateStorageIndicator();
+    // UX refresh P2 — composer mode: the shell class hides the list panel
+    // and stretches the editor (see styles.css .is-composing); the eyebrow
+    // and the Done button say where you are. The accent follows the
+    // section, so composing is violet until it is exited.
+    const composing = state.composing && state.view === "notes";
+    ui.appShell?.classList.toggle("is-composing", composing);
+    if (ui.eyebrowText) {
+      ui.eyebrowText.textContent = composing ? "NEW NOTE — JUST START TYPING" : "A LITTLE SPACE TO THINK";
+    }
+    if (ui.composeDone) ui.composeDone.hidden = !composing;
+    if (composing) applySection("compose");
     if (state.view === "canvas") renderCanvas();
     featureSuite?.render();
     renderCoreToolsSections();
@@ -4659,6 +5440,7 @@
     ui.currentView.textContent = "Capture & smarts";
     ui.pageTitle.innerHTML = `Capture &amp; smarts<span class="title-period">.</span>`;
     byId("notes-heading").querySelector(".page-subtitle").textContent = "Capture fast, resurface what matters, study what you keep.";
+    applySection(tab === "readlater" ? "readlater" : tab === "flashcards" ? "flashcards" : "capture");
     if (phase2UI) phase2UI.setTab(tab);
     else if (view) view.replaceChildren();
   }
@@ -4687,6 +5469,7 @@
     ui.currentView.textContent = "Power & polish";
     ui.pageTitle.innerHTML = `Power &amp; polish<span class="title-period">.</span>`;
     byId("notes-heading").querySelector(".page-subtitle").textContent = "Scripts, typed blocks, live queries, task scores, sharing.";
+    applySection("power");
     if (phase3UI) phase3UI.renderPowerView();
     else if (view) view.replaceChildren();
   }
@@ -4745,6 +5528,8 @@
 
   function selectNote(id) {
     if (!state.notes.some((note) => note.id === id)) throw new Error(`Unknown xPin note: ${id}`);
+    // UX refresh P2 — picking any other note ends composer mode.
+    exitComposing();
     flushSave();
     if (state.view !== "notes") switchView("notes");
     selectedNoteId = id;
@@ -4773,7 +5558,10 @@
   function refreshNoteRow(noteId) {
     const note = state.notes.find((item) => item.id === noteId);
     const existing = note ? ui.noteList.querySelector(`[data-note-id="${CSS.escape(noteId)}"]`) : null;
-    if (existing) existing.replaceWith(renderNoteRow(note));
+    // UX refresh P2 — a gallery card is not a row: replacing it with a
+    // row would break the Favorites layout. The debounced renderList
+    // below rebuilds the gallery instead.
+    if (existing && existing.classList.contains("note-row")) existing.replaceWith(renderNoteRow(note));
     window.clearTimeout(listRefreshTimer);
     listRefreshTimer = window.setTimeout(() => {
       listRefreshTimer = null;
@@ -4784,9 +5572,40 @@
   function setActiveFilter(filter) {
     state.filter = filter;
     state.tagFilter = null;
+    // UX refresh P2 — changing filter leaves composer mode; the composer
+    // is entered after createNote, which calls this first.
+    exitComposing();
     document.querySelectorAll(".nav-item").forEach((button) => {
       button.classList.toggle("is-active", button.dataset.filter === filter);
     });
+    applySection(sectionForFilter(filter));
+  }
+
+  // UX refresh P2 — Composer (New Note). The note is created exactly as
+  // today; only the presentation changes: list panel hidden, editor full
+  // width, violet section, "NEW NOTE — JUST START TYPING" eyebrow.
+  function enterComposing() {
+    state.composing = true;
+    applySection("compose");
+    render();
+  }
+
+  function exitComposing() {
+    if (!state.composing) return;
+    state.composing = false;
+    applySection(currentSectionKey());
+    render();
+  }
+
+  // The one entry point for the user-facing "new note" actions: the New
+  // Note button, the N key, the empty-state / inline create buttons, and
+  // the "Create a new note" command. Programmatic createNote() callers
+  // (templates, plugins, auto-created daily notes) stay out of composer
+  // mode.
+  function startComposing(options = {}) {
+    const note = createNote(options);
+    enterComposing();
+    return note;
   }
 
   function buildNoteRecord({ title = "", body = "", folderId = null, parentNoteId = null, metadata = {} } = {}) {
@@ -6618,7 +7437,9 @@
           return note ? { ...note } : null;
         },
         select: selectNote,
-        create: (options) => createNote(options),
+        // UX refresh P2 — the "Create a new note" command opens the
+        // composer; the sandboxed notes:create RPC still uses createNote.
+        create: (options) => startComposing(options ?? {}),
         update: (id, patch) => updateNote(id, patch),
         delete: (id, options) => deleteNote(id, options ?? {}),
         openDaily: openDailyNote
@@ -6771,6 +7592,11 @@
       if (!note) return showToast("Open a note first to add it to this board.");
       addCanvasNode("file", { file: `notes/${note.id}.md`, xPinNoteId: note.id });
     });
+    byId("add-web-node").addEventListener("click", async () => {
+      const result = await showWebWindowDialog();
+      if (!result) return;
+      addCanvasNode("web", result);
+    });
     byId("add-link-node").addEventListener("click", async () => {
       const value = await window.xPinPhase3?.showDialog(document, {
         title: "Add link", label: "Link URL", value: "", placeholder: "https://example.com", confirmLabel: "Add"
@@ -6793,12 +7619,12 @@
     });
     ui.canvasNodes.addEventListener("click", (event) => {
       const card = event.target.closest(".canvas-node");
-      if (!card || event.target.closest(".canvas-node-remove, .canvas-note-link, .canvas-web-link, .canvas-text-editor, .canvas-group-label, .canvas-resize-handle")) return;
+      if (!card || event.target.closest(".canvas-node-remove, .canvas-note-link, .canvas-web-link, .canvas-open-live, .canvas-web-open, .canvas-web-reload, .canvas-text-editor, .canvas-group-label, .canvas-resize-handle")) return;
       selectCanvasNode(card.dataset.nodeId);
     });
     ui.canvasNodes.addEventListener("pointerdown", (event) => {
       const card = event.target.closest(".canvas-node");
-      if (!card || event.target.closest(".canvas-node-remove, .canvas-text-editor, .canvas-group-label, .canvas-note-link, .canvas-web-link")) return;
+      if (!card || event.target.closest(".canvas-node-remove, .canvas-text-editor, .canvas-group-label, .canvas-note-link, .canvas-web-link, .canvas-open-live, .canvas-web-open, .canvas-web-reload")) return;
       const node = currentCanvas()?.nodes.find((item) => item.id === card.dataset.nodeId);
       if (!node) return;
       selectedCanvasNodeId = node.id;
@@ -6897,6 +7723,14 @@
     });
     byId("marketplace-refresh").addEventListener("click", () => renderMarketplace(true));
     byId("marketplace-search").addEventListener("input", () => renderMarketplace());
+    // UX refresh P3 — ★ Featured chip: narrows the marketplace list to the
+    // same three plugins the catalogue features. Toggle to clear.
+    ui.marketplaceFeaturedChip.addEventListener("click", () => {
+      marketplaceFeaturedOnly = !marketplaceFeaturedOnly;
+      ui.marketplaceFeaturedChip.classList.toggle("is-active", marketplaceFeaturedOnly);
+      ui.marketplaceFeaturedChip.setAttribute("aria-pressed", String(marketplaceFeaturedOnly));
+      renderMarketplace();
+    });
     ui.pluginFileInput.addEventListener("change", async () => {
       const [file] = ui.pluginFileInput.files ?? [];
       ui.pluginFileInput.value = "";
@@ -6930,6 +7764,10 @@
     byId("palette-shortcut").textContent = isMac ? "⌘ P" : "Ctrl P";
     byId("open-commands").addEventListener("click", openCommandPalette);
     byId("open-plugins").addEventListener("click", openPluginManager);
+    // UX refresh P3 — sidebar Plugins entry opens the same modal.
+    byId("plugins-nav").addEventListener("click", openPluginManager);
+    byId("theme-toggle").addEventListener("click", toggleTheme);
+    updateThemeToggle();
     const shortcutsButton = document.createElement("button");
     shortcutsButton.type = "button";
     shortcutsButton.className = "topbar-tool";
@@ -6959,7 +7797,7 @@
       activeCommandIndex = 0;
       renderCommands();
     });
-    byId("new-note").addEventListener("click", () => createNote());
+    byId("new-note").addEventListener("click", () => startComposing());
     const todayButton = document.createElement("button");
     todayButton.type = "button";
     todayButton.className = "nav-item";
@@ -6969,8 +7807,8 @@
     todayButton.title = "Open today's daily note";
     todayButton.addEventListener("click", () => openDailyNote());
     byId("canvas-nav")?.insertAdjacentElement("beforebegin", todayButton);
-    ui.emptyCreate.addEventListener("click", () => createNote());
-    byId("editor-create").addEventListener("click", () => createNote());
+    ui.emptyCreate.addEventListener("click", () => startComposing());
+    byId("editor-create").addEventListener("click", () => startComposing());
     byId("new-folder").addEventListener("click", createFolder);
     byId("list-menu").addEventListener("click", createFolder);
     ui.sort.value = state.sort;
@@ -7059,6 +7897,19 @@
       pluginManager?.emit("note:updated", { ...note });
       showToast(note.pinned ? "Pinned for later." : "Pin removed.");
     });
+    // UX refresh P2 — star toggle + composer Done + favorites empty state.
+    ui.starButton.addEventListener("click", () => {
+      const note = currentNote();
+      if (!note) return;
+      toggleStar(note.id);
+    });
+    ui.composeDone.addEventListener("click", () => exitComposing());
+    ui.emptyBack.addEventListener("click", () => {
+      setActiveFilter("all");
+      switchView("notes");
+      render();
+      persistWorkspace();
+    });
     ui.deleteButton.addEventListener("click", deleteSelectedNote);
     document.addEventListener("keydown", (event) => {
       const command = isMac ? event.metaKey : event.ctrlKey;
@@ -7142,13 +7993,18 @@
         ui.search.select();
       } else if (!command && event.key.toLocaleLowerCase() === "n" && !typing) {
         event.preventDefault();
-        createNote();
+        startComposing();
       } else if (event.key === "/" && !typing) {
         event.preventDefault();
         ui.search.focus();
       } else if (event.key === "?" && !typing) {
         event.preventDefault();
         openShortcutsDialog();
+      } else if (event.key === "Escape" && state.composing) {
+        // UX refresh P2 — Esc leaves composer mode (even from inside the
+        // title/body fields: the composer is a mode, not a dialog).
+        event.preventDefault();
+        exitComposing();
       } else if (event.key === "Escape" && selectedCanvasEdgeId && !typing) {
         event.preventDefault();
         hideEdgeEditor();
@@ -7198,6 +8054,8 @@
     notify: showToast,
     emit: (name, detail) => pluginManager?.emit(name, detail),
     render,
+    onSectionChange: (key) => applySection(key),
+    currentSection: () => currentSectionKey(),
     extractTags,
     storageKey: STORAGE_KEY,
     storageInfo,
@@ -7255,6 +8113,8 @@
       selectNote,
       openDailyNote,
       currentNote,
+      onSectionChange: (key) => applySection(key),
+      currentSection: () => currentSectionKey(),
       getAiKey,
       setAiKey,
       aiKeyPresent,

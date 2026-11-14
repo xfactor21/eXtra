@@ -84,7 +84,7 @@
   function sanitizeSettings(value) {
     const clean = { ...DEFAULT_SETTINGS };
     if (!isPlainObject(value)) return clean;
-    if (value.theme === "light" || value.theme === "dark") clean.theme = value.theme;
+    if (value.theme === "light" || value.theme === "dark" || value.theme === "system") clean.theme = value.theme;
     if (value.font === "serif" || value.font === "mono" || value.font === "system") clean.font = value.font;
     clean.splitPreview = value.splitPreview === true;
     return clean;
@@ -1326,10 +1326,26 @@
     };
   }
 
+  // UX refresh P1 — "system" follows the OS preference (opt-in; the
+  // default stays "dark"). Resolved here so every caller (settings
+  // select, topbar toggle, boot) sees the same effective theme.
+  function resolveTheme(settings) {
+    if (settings?.theme === "system") {
+      try {
+        const view = typeof window !== "undefined" ? window : null;
+        const query = view?.matchMedia?.("(prefers-color-scheme: light)");
+        return query?.matches ? "light" : "dark";
+      } catch {
+        return "dark";
+      }
+    }
+    return settings?.theme === "light" ? "light" : "dark";
+  }
+
   function applyThemeSettings(doc, settings) {
     const root = doc?.documentElement;
     if (!root) return;
-    root.dataset.xPinTheme = settings?.theme === "light" ? "light" : "dark";
+    root.dataset.xPinTheme = resolveTheme(settings);
     root.dataset.xPinFont = settings?.font === "serif" || settings?.font === "mono" ? settings.font : "system";
   }
 
@@ -2177,7 +2193,7 @@
       themeRow.append(el("label", "", "Theme"));
       const themeSelect = doc.createElement("select");
       themeSelect.className = "feature-input";
-      for (const [value, label] of [["dark", "Dark"], ["light", "Light"]]) {
+      for (const [value, label] of [["dark", "Dark"], ["light", "Light"], ["system", "System"]]) {
         const opt = doc.createElement("option");
         opt.value = value; opt.textContent = label;
         if (p3().settings.theme === value) opt.selected = true;
@@ -2352,6 +2368,17 @@
     }
 
     applyTheme();
+    // UX refresh P1 — while the theme is "system", follow OS changes live.
+    try {
+      const mediaQuery = typeof window !== "undefined" && window.matchMedia
+        ? window.matchMedia("(prefers-color-scheme: light)")
+        : null;
+      mediaQuery?.addEventListener?.("change", () => {
+        if (p3().settings.theme === "system") applyTheme();
+      });
+    } catch {
+      // No matchMedia (older WebView): system theme stays at boot value.
+    }
     setupEditorKeys();
     setupEditorTools();
     setupAndroid();

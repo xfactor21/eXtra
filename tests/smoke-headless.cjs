@@ -3519,6 +3519,619 @@ async function main() {
       expected.filter((f) => !fs.existsSync(REPO + "/www/integrations/fabrix/" + f)).join(","));
   }
 
+  /* R1 (UX refresh P1): section colors + one-click theme toggle */
+  {
+    const b = boot(null);
+    await flush(120);
+    const { doc, win } = b;
+    const click = (el) => el.dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
+    const section = () => doc.documentElement.dataset.section;
+    const theme = () => doc.documentElement.dataset.xPinTheme;
+    const P = win.xPinPhase3;
+
+    check("R1: theme toggle button exists in the topbar", !!doc.getElementById("theme-toggle"));
+    check("R1: initial section is All notes (cyan home)", section() === "all", section());
+    click(doc.getElementById("theme-toggle"));
+    await flush(60);
+    check("R1: one click switches to light theme", theme() === "light", theme());
+    check("R1: toggle shows sun + Light label in light mode",
+      doc.getElementById("theme-toggle-glyph").textContent === "☀" &&
+      doc.getElementById("theme-toggle-label").textContent === "Light");
+    click(doc.getElementById("theme-toggle"));
+    await flush(60);
+    check("R1: second click switches back to dark", theme() === "dark", theme());
+    check("R1: toggle persists the choice",
+      JSON.parse(b.storageData["xPin.workspace.v1"]).phase3.settings.theme === "dark");
+
+    const seen = new Set([section()]);
+    click(doc.querySelector('[data-filter="pinned"]'));
+    await flush(60);
+    check("R1: Pinned switches the section to pinned", section() === "pinned", section());
+    seen.add(section());
+    click(doc.querySelector('[data-filter="recent"]'));
+    await flush(60);
+    check("R1: Recent switches the section to recent", section() === "recent", section());
+    seen.add(section());
+    click(doc.getElementById("canvas-nav"));
+    await flush(60);
+    check("R1: Canvas switches the section to canvas", section() === "canvas", section());
+    seen.add(section());
+    click(doc.querySelector('[data-filter="all"]'));
+    await flush(60);
+    check("R1: All notes switches the section back to all", section() === "all", section());
+    click(doc.querySelector('[data-phase2-view="readlater"]'));
+    await flush(60);
+    check("R1: Read later switches the section to readlater", section() === "readlater", section());
+    seen.add(section());
+    click(doc.querySelector('[data-phase2-view="flashcards"]'));
+    await flush(60);
+    check("R1: Flashcards switches the section to flashcards", section() === "flashcards", section());
+    seen.add(section());
+    click(doc.querySelector('[data-phase3-view="power"]'));
+    await flush(60);
+    check("R1: Power & polish switches the section to power", section() === "power", section());
+    seen.add(section());
+    click(doc.querySelector('[data-feature-view="database"]'));
+    await flush(60);
+    check("R1: Databases switches the section to database", section() === "database", section());
+    seen.add(section());
+    click(doc.querySelector('[data-feature-view="graph"]'));
+    await flush(60);
+    check("R1: Graph switches the section to graph", section() === "graph", section());
+    seen.add(section());
+    click(doc.getElementById("open-plugins"));
+    await flush(60);
+    check("R1: Plugins modal switches the section to plugins", section() === "plugins", section());
+    seen.add(section());
+    click(doc.querySelector("#plugins-modal .dialog-close"));
+    await flush(60);
+    check("R1: closing the Plugins modal restores the previous section", section() === "graph", section());
+    check("R1: at least 9 distinct sections were visited", seen.size >= 9, [...seen].join(","));
+
+    P.applyThemeSettings(doc, { theme: "system", font: "system" });
+    check("R1: system theme resolves (harness OS is dark)", theme() === "dark", theme());
+    const css = fs.readFileSync(REPO + "/styles.css", "utf8");
+    const sectionKeys = ["all", "favorites", "pinned", "recent", "trash", "compose", "canvas", "database", "graph", "capture", "readlater", "flashcards", "power", "settings", "plugins"];
+    check("R1: every section has a dark accent rule in CSS",
+      sectionKeys.every((key) => css.includes(`[data-section="${key}"] { --accent:`)),
+      sectionKeys.filter((key) => !css.includes(`[data-section="${key}"] { --accent:`)).join(","));
+    check("R1: every section has a light accent rule in CSS",
+      sectionKeys.every((key) => css.includes(`[data-xpin-theme="light"][data-section="${key}"] { --accent:`)),
+      sectionKeys.filter((key) => !css.includes(`[data-xpin-theme="light"][data-section="${key}"] { --accent:`)).join(","));
+    check("R1: no console errors", b.errors.length === 0, b.errors.slice(0, 3).join(" | "));
+  }
+
+  /* R2 (UX refresh P2): Favorites / Composer / Pinned page differentiation */
+  {
+    const b = boot(null);
+    await flush(120);
+    const { doc, win } = b;
+    const click = (el) => el.dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
+    const state = () => win.xPinDomain.getState();
+    const section = () => doc.documentElement.dataset.section;
+    const subtitle = () => doc.querySelector(".page-subtitle").textContent;
+
+    // --- Favorites: star toggle through metadata only ---
+    click(doc.getElementById("star-note"));
+    await flush(60);
+    const starred = state().notes.find((n) => n.metadata?.starred === true);
+    check("R2: starring sets metadata.starred on the current note", !!starred, JSON.stringify(state().notes.map((n) => n.metadata)));
+    check("R2: no top-level starred field is created on the note", !!starred && !("starred" in starred), Object.keys(starred ?? {}).join(","));
+    check("R2: star button shows the starred state", doc.getElementById("star-note").classList.contains("is-starred") &&
+      doc.getElementById("star-note").getAttribute("aria-label") === "Remove from favorites");
+    check("R2: starred row shows a ★ glyph", !!doc.querySelector(".note-row-star"));
+    check("R2: Favorites badge counts the starred note", doc.getElementById("favorites-count").textContent === "1", doc.getElementById("favorites-count").textContent);
+
+    // --- Starring survives a save/load round-trip (sanitize keeps booleans) ---
+    const saved = JSON.parse(b.storageData["xPin.workspace.v1"]);
+    check("R2: starred note is persisted as metadata.starred",
+      saved.notes.some((n) => n.id === starred.id && n.metadata?.starred === true));
+    const b2 = boot({ "xPin.workspace.v1": JSON.stringify(saved) });
+    await flush(120);
+    const reloaded = b2.win.xPinDomain.getState().notes.find((n) => n.id === starred.id);
+    check("R2: starred survives reload + sanitize", reloaded?.metadata?.starred === true, JSON.stringify(reloaded?.metadata));
+    check("R2: reloaded boot has no console errors", b2.errors.length === 0, b2.errors.slice(0, 3).join(" | "));
+
+    // --- Favorites view: gallery of starred notes only ---
+    click(doc.querySelector('[data-filter="favorites"]'));
+    await flush(60);
+    check("R2: Favorites switches the section to favorites (amber)", section() === "favorites", section());
+    const cards = doc.querySelectorAll(".favorite-card");
+    check("R2: gallery renders one card per starred note, and only those", cards.length === 1,
+      `cards=${cards.length}, notes=${state().notes.length}`);
+    check("R2: gallery card is the starred note", cards.length === 1 && cards[0].textContent.includes(starred.title.trim()));
+    check("R2: gallery replaces rows — no note-row in the panel", doc.querySelectorAll("#note-list .note-row").length === 0);
+    check("R2: notes panel carries the gallery class", doc.getElementById("note-list").classList.contains("favorites-gallery"));
+    check("R2: Favorites footer drops the folders line", doc.getElementById("list-footer-note").textContent === "Starred notes only", doc.getElementById("list-footer-note").textContent);
+    check("R2: Favorites subtitle is its own copy", subtitle() === "The notes you keep coming back to.", subtitle());
+    check("R2: Favorites page title is its own", doc.getElementById("page-title").textContent.includes("Favorites"));
+
+    // --- Unstar from the card: friendly empty state with a way back ---
+    click(cards[0].querySelector(".favorite-card-star"));
+    await flush(60);
+    check("R2: unstarring deletes the metadata key (no stale false)",
+      state().notes.find((n) => n.id === starred.id).metadata?.starred === undefined,
+      JSON.stringify(state().notes.find((n) => n.id === starred.id).metadata));
+    check("R2: Favorites badge drops back to 0", doc.getElementById("favorites-count").textContent === "0", doc.getElementById("favorites-count").textContent);
+    check("R2: empty Favorites shows its own empty state",
+      doc.getElementById("empty-title").textContent === "No favorites yet" &&
+      doc.getElementById("empty-description").textContent === "Tap the ★ on a note you love.",
+      `${doc.getElementById("empty-title").textContent} / ${doc.getElementById("empty-description").textContent}`);
+    check("R2: empty Favorites offers a way back to All notes", !doc.getElementById("empty-back").hidden);
+    click(doc.getElementById("empty-back"));
+    await flush(60);
+    check("R2: Back to All notes returns to the All view", section() === "all" && state().filter === "all", section());
+    // Re-star for the gallery-vs-list contrast checks below.
+    click(doc.getElementById("star-note"));
+    await flush(60);
+
+    // --- Composer: New Note button enters composing ---
+    click(doc.getElementById("new-note"));
+    await flush(60);
+    check("R2: composer state is on after New Note", state().composing === true);
+    check("R2: shell carries is-composing (list panel hides, editor widens)",
+      doc.querySelector(".app-shell").classList.contains("is-composing"));
+    check("R2: composer eyebrow reads NEW NOTE — JUST START TYPING",
+      doc.getElementById("eyebrow-text").textContent === "NEW NOTE — JUST START TYPING",
+      doc.getElementById("eyebrow-text").textContent);
+    check("R2: composer switches the section to compose (violet)", section() === "compose", section());
+    check("R2: Done button is visible while composing", !doc.getElementById("compose-done").hidden);
+
+    // --- Esc exits composing ---
+    doc.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await flush(60);
+    check("R2: Esc exits composing", state().composing === false);
+    check("R2: shell class + eyebrow restore after Esc",
+      !doc.querySelector(".app-shell").classList.contains("is-composing") &&
+      doc.getElementById("eyebrow-text").textContent === "A LITTLE SPACE TO THINK");
+
+    // --- N key enters composing; selecting another note exits it ---
+    doc.getElementById("note-title").blur();
+    doc.dispatchEvent(new win.KeyboardEvent("keydown", { key: "n", bubbles: true }));
+    await flush(60);
+    check("R2: N key enters composing", state().composing === true, `composing=${state().composing}`);
+    const otherRow = doc.querySelectorAll(".note-row")[1];
+    click(otherRow);
+    await flush(60);
+    check("R2: selecting another note exits composing", state().composing === false);
+
+    // --- Done button exits composing ---
+    click(doc.getElementById("new-note"));
+    await flush(60);
+    click(doc.getElementById("compose-done"));
+    await flush(60);
+    check("R2: Done button exits composing", state().composing === false);
+
+    // --- "Create a new note" command enters composing ---
+    await runPaletteCommand(b, "Create a new note");
+    await flush(60);
+    check("R2: command palette 'Create a new note' enters composing", state().composing === true, `composing=${state().composing}`);
+    click(doc.getElementById("compose-done"));
+    await flush(60);
+
+    // --- Pinned: dense view class + its own copy ---
+    click(doc.querySelector('[data-filter="pinned"]'));
+    await flush(60);
+    check("R2: Pinned view gets the dense is-pinned-view class",
+      doc.getElementById("notes-layout").classList.contains("is-pinned-view"));
+    check("R2: Pinned subtitle is its own copy", subtitle() === "The few things at the top of your day", subtitle());
+    check("R2: Pinned title is the shortlist heading",
+      doc.getElementById("page-title").textContent.includes("Pinned — your shortlist"),
+      doc.getElementById("page-title").textContent);
+    click(doc.querySelector('[data-filter="all"]'));
+    await flush(60);
+    check("R2: leaving Pinned drops the dense class",
+      !doc.getElementById("notes-layout").classList.contains("is-pinned-view"));
+
+    // --- Recent / Trash: per-section subtitles ---
+    click(doc.querySelector('[data-filter="recent"]'));
+    await flush(60);
+    check("R2: Recent subtitle is its own copy", subtitle() === "What you've touched lately.", subtitle());
+    click(doc.querySelector('[data-filter="trash"]'));
+    await flush(60);
+    check("R2: Trash subtitle is its own copy", subtitle() === "Deleted notes — restore or clear them for good.", subtitle());
+    check("R2: no console errors", b.errors.length === 0, b.errors.slice(0, 3).join(" | "));
+  }
+
+  /* R3 (UX refresh P3): Plugin Hub — sidebar, featured row, surfaces, toasts */
+  {
+    const b = bootSigned(null);
+    simSandbox(b);
+    await flush(120);
+    const { doc, win } = b;
+    const click = (el) => el.dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
+    const toast = () => doc.getElementById("toast").textContent;
+    const section = () => doc.documentElement.dataset.section;
+    const pomodoro = packOem("pomodoro-focus");
+    const dlUrl = "https://cdn.example.com/pomodoro-focus-1.0.0.xpin.json";
+    b.win.fetch = mockFetchFor(mockIndex([
+      mockPluginEntry({ id: "pomodoro-focus", name: "Pomodoro Focus Timer", description: "Pomodoro focus and break timers with status-bar countdown.", capabilities: ["commands:register", "ui:status", "ui:notify"], downloadUrl: dlUrl }),
+      mockPluginEntry({ id: "daily-goal", name: "Daily Word Goal", description: "Tracks words written today and cheers when you hit your goal.", capabilities: ["commands:register", "notes:read", "ui:status", "ui:notify"], downloadUrl: "https://cdn.example.com/daily-goal-1.0.0.xpin.json" }),
+      mockPluginEntry({ id: "note-streak", name: "Note Streak", description: "Your consecutive-days writing streak in the status bar.", capabilities: ["notes:read", "ui:status", "commands:register", "ui:notify"], downloadUrl: "https://cdn.example.com/note-streak-1.0.0.xpin.json" }),
+      mockPluginEntry({ id: "word-sprint", name: "Word Sprint", description: "Timed writing sprints.", capabilities: ["ui:notify"], downloadUrl: "https://cdn.example.com/word-sprint-1.0.0.xpin.json" }),
+    ]), { [dlUrl]: pomodoro });
+
+    // --- Sidebar entry + enabled-count badge ---
+    check("R3: sidebar Plugins nav item exists", !!doc.getElementById("plugins-nav"));
+    check("R3: sidebar badge counts the 7 enabled built-ins",
+      doc.getElementById("plugins-count").textContent === "7", doc.getElementById("plugins-count").textContent);
+    doc.getElementById("plugins-nav").focus(); // keyboard user tabs to it first
+    click(doc.getElementById("plugins-nav"));
+    await flush(600);
+    check("R3: sidebar Plugins opens the modal", !doc.getElementById("plugins-modal").hidden);
+    check("R3: opening from the sidebar sets the plugins section", section() === "plugins", section());
+    click(doc.querySelector("#plugins-modal .dialog-close"));
+    await flush(60);
+    check("R3: closing the modal returns focus to the sidebar item that opened it",
+      doc.activeElement === doc.getElementById("plugins-nav"));
+    check("R3: closing the modal restores the previous section", section() === "all", section());
+    click(doc.getElementById("plugins-nav"));
+    await flush(60);
+
+    // --- Featured row (loads the signed directory index via the mocked fetch) ---
+    const cards = doc.querySelectorAll("#plugin-featured-list .plugin-featured-card");
+    check("R3: featured row renders 3 cards", cards.length === 3, `cards=${cards.length}`);
+    check("R3: featured cards are Pomodoro Focus, Daily Word Goal, Note Streak",
+      cards.length === 3 && ["Pomodoro Focus", "Daily Word Goal", "Note Streak"]
+        .every((name) => [...cards].some((c) => c.textContent.includes(name))),
+      [...cards].map((c) => c.textContent.slice(0, 60)).join(" | "));
+    check("R3: every featured card says where it shows up",
+      cards.length === 3 && [...cards].every((c) => /Shows up as:/.test(c.textContent)),
+      [...cards].map((c) => c.textContent.slice(0, 120)).join(" | "));
+    check("R3: every featured card has an Install button",
+      cards.length === 3 && [...cards].every((c) => c.querySelector("button")?.textContent === "Install"),
+      [...cards].map((c) => c.querySelector("button")?.textContent).join(","));
+
+    // --- Featured Install uses the existing import path: review queue, not auto-approve ---
+    const pomodoroCard = [...cards].find((c) => c.textContent.includes("Pomodoro Focus"));
+    pomodoroCard.querySelector("button").dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
+    await flush(700);
+    const ext = storedExtensions(b);
+    check("R3: featured Install stages the plugin as pending review (nothing auto-approved)",
+      ext.length === 1 && ext[0].manifest.id === "pomodoro-focus" && ext[0].reviewStatus === "pending",
+      JSON.stringify(ext.map((e) => ({ id: e.manifest.id, s: e.reviewStatus }))));
+    check("R3: install toast keeps the review wording and names the surface",
+      toast().includes("waiting for your review") && toast().includes("status bar"), toast());
+    check("R3: installed plugin does not count as enabled yet",
+      doc.getElementById("plugins-count").textContent === "7", doc.getElementById("plugins-count").textContent);
+    const cardsAfter = doc.querySelectorAll("#plugin-featured-list .plugin-featured-card");
+    const pomodoroAfter = [...cardsAfter].find((c) => c.textContent.includes("Pomodoro Focus"));
+    check("R3: installed featured card now says Pending review (no second Install)",
+      pomodoroAfter?.querySelector("button")?.textContent === "Pending review" &&
+      pomodoroAfter.querySelector("button").disabled,
+      pomodoroAfter?.querySelector("button")?.textContent);
+
+    // --- "Shows up as" lines on every catalogue row ---
+    const rows = [...doc.querySelectorAll("#plugin-list .plugin-row")];
+    const builtinRows = rows.filter((r) => !r.classList.contains("imported-plugin-row"));
+    check("R3: 7 built-in rows render", builtinRows.length === 7, `rows=${builtinRows.length}`);
+    check("R3: every built-in row has a Shows up as line",
+      builtinRows.length === 7 && builtinRows.every((r) => /Shows up as:/.test(r.textContent)),
+      builtinRows.map((r) => r.textContent.slice(0, 80)).join(" | "));
+    const rowFor = (name) => [...doc.querySelectorAll("#plugin-list .plugin-row")]
+      .filter((r) => !r.classList.contains("imported-plugin-row"))
+      .find((r) => r.textContent.includes(name));
+    check("R3: Backlinks says it shows up as a panel under the editor",
+      rowFor("Backlinks")?.textContent.includes("a panel under the editor"));
+    check("R3: Word count says it shows up in the status bar",
+      rowFor("Word count")?.textContent.includes("an item in the status bar"));
+    check("R3: Command palette says it shows up as commands in ⌘P",
+      rowFor("Command palette")?.textContent.includes("commands in ⌘P"));
+    const importedRow = rows.find((r) => r.classList.contains("imported-plugin-row"));
+    check("R3: imported row says where it shows up",
+      !!importedRow && /Shows up as:/.test(importedRow.textContent) &&
+      importedRow.textContent.includes("status bar"),
+      importedRow?.textContent.slice(0, 160));
+
+    // --- Plugin panel kickers under the editor ---
+    const kickers = [...doc.querySelectorAll("#plugin-panels .plugin-panel-kicker")];
+    check("R3: panels under the editor carry a FROM THE … PLUGIN kicker",
+      kickers.length >= 3 && kickers.some((k) => /FROM THE BACKLINKS PLUGIN/.test(k.textContent)),
+      kickers.map((k) => k.textContent).join(" | "));
+
+    // --- Enable toast names the surface; badge follows the enabled count ---
+    const backlinksToggle = () => rowFor("Backlinks")?.querySelector(".plugin-toggle");
+    click(backlinksToggle());
+    await flush(300);
+    check("R3: badge drops to 6 after disabling one built-in",
+      doc.getElementById("plugins-count").textContent === "6", doc.getElementById("plugins-count").textContent);
+    click(backlinksToggle());
+    await flush(300);
+    check("R3: enabling Backlinks toasts where to find it",
+      toast().includes("Backlinks enabled") && toast().includes("panel under the editor"), toast());
+    check("R3: badge returns to 7 after re-enabling",
+      doc.getElementById("plugins-count").textContent === "7", doc.getElementById("plugins-count").textContent);
+
+    // --- Marketplace ★ Featured chip ---
+    click(doc.getElementById("plugin-tab-marketplace-btn"));
+    await flush(600);
+    check("R3: Featured chip exists on the Marketplace tab", !!doc.getElementById("marketplace-featured-chip"));
+    click(doc.getElementById("marketplace-featured-chip"));
+    await flush(600);
+    const mCards = doc.querySelectorAll("#marketplace-list .marketplace-card");
+    check("R3: Featured chip shows only the featured three", mCards.length === 3, `cards=${mCards.length}`);
+    check("R3: non-featured Word Sprint is hidden by the chip",
+      ![...mCards].some((c) => c.textContent.includes("Word Sprint")));
+    check("R3: marketplace cards say where they show up",
+      [...mCards].every((c) => /Shows up as:/.test(c.textContent)));
+    click(doc.getElementById("marketplace-featured-chip"));
+    await flush(600);
+    check("R3: toggling the chip off shows all four again",
+      doc.querySelectorAll("#marketplace-list .marketplace-card").length === 4,
+      `cards=${doc.querySelectorAll("#marketplace-list .marketplace-card").length}`);
+    check("R3: no console errors", b.errors.length === 0, b.errors.slice(0, 3).join(" | "));
+  }
+
+  /* R3 (offline): featured row degrades honestly and retries */
+  {
+    const b2 = bootSigned(null);
+    await flush(120);
+    const { doc: d2, win: w2 } = b2;
+    const click2 = (el) => el.dispatchEvent(new w2.MouseEvent("click", { bubbles: true }));
+    // Default harness fetch rejects: the directory is unreachable.
+    click2(d2.getElementById("plugins-nav"));
+    await flush(600);
+    check("R3: offline featured row says so and offers Try again",
+      /couldn't be loaded/.test(d2.getElementById("plugin-featured-list").textContent) &&
+      !!d2.querySelector(".plugin-featured-retry"),
+      d2.getElementById("plugin-featured-list").textContent.slice(0, 160));
+    const pomodoro2 = packOem("pomodoro-focus");
+    const dl2 = "https://cdn.example.com/pomodoro-focus-1.0.0.xpin.json";
+    b2.win.fetch = mockFetchFor(mockIndex([
+      mockPluginEntry({ id: "pomodoro-focus", name: "Pomodoro Focus Timer", description: "Pomodoro focus and break timers.", capabilities: ["commands:register", "ui:status", "ui:notify"], downloadUrl: dl2 }),
+      mockPluginEntry({ id: "daily-goal", name: "Daily Word Goal", description: "Tracks words written today.", capabilities: ["commands:register", "notes:read", "ui:status", "ui:notify"], downloadUrl: "https://cdn.example.com/daily-goal-1.0.0.xpin.json" }),
+      mockPluginEntry({ id: "note-streak", name: "Note Streak", description: "Your writing streak in the status bar.", capabilities: ["notes:read", "ui:status", "commands:register", "ui:notify"], downloadUrl: "https://cdn.example.com/note-streak-1.0.0.xpin.json" }),
+    ]), { [dl2]: pomodoro2 });
+    click2(d2.querySelector(".plugin-featured-retry"));
+    await flush(600);
+    check("R3: Try again loads the featured three once the directory answers",
+      d2.querySelectorAll("#plugin-featured-list .plugin-featured-card").length === 3,
+      `cards=${d2.querySelectorAll("#plugin-featured-list .plugin-featured-card").length}`);
+    check("R3: offline boot has no console errors", b2.errors.length === 0, b2.errors.slice(0, 3).join(" | "));
+  }
+
+  /* R4 (UX refresh P4): Canvas web windows — URL + HTML, sandbox, CSP, validation */
+  {
+    const b = boot(null);
+    simSandbox(b);
+    await flush(120);
+    const { doc, win } = b;
+    const click = (el) => el.dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
+    const state = () => win.xPinDomain.getState();
+    const confirmDialog = (value) => {
+      const input = doc.querySelector(".xpin-dialog-input");
+      if (input) input.value = value;
+      const done = doc.querySelector(".xpin-dialog .dialog-done");
+      if (done) click(done);
+    };
+
+    click(doc.getElementById("canvas-nav"));
+    await flush(60);
+    check("R4: canvas empty state mentions web windows",
+      doc.getElementById("canvas-empty").textContent.includes("live web window"),
+      doc.getElementById("canvas-empty").textContent);
+    check("R4: canvas footer mentions web windows",
+      doc.querySelector(".canvas-footer").textContent.includes("live web window"));
+
+    // --- ＋ Web button opens the two-tab dialog ---
+    check("R4: ＋ Web toolbar button exists", !!doc.getElementById("add-web-node"));
+    click(doc.getElementById("add-web-node"));
+    await flush(60);
+    check("R4: ＋ Web opens the web-window dialog", !!doc.querySelector(".web-window-dialog"));
+    check("R4: dialog has URL and Paste HTML tabs",
+      [...doc.querySelectorAll(".web-dialog-tab")].map((t) => t.textContent).join("|") === "Web address|Paste HTML",
+      [...doc.querySelectorAll(".web-dialog-tab")].map((t) => t.textContent).join("|"));
+    check("R4: URL tab is active first and HTML panel starts hidden",
+      doc.querySelector('[data-web-tab="url"]').classList.contains("is-active") &&
+      doc.querySelector('[data-web-panel="html"]').hidden);
+    check("R4: Paste HTML tab carries the sandbox note",
+      doc.querySelector(".web-dialog-note").textContent.includes("can't reach your notes"));
+
+    // --- URL window: add, render, sandbox ---
+    doc.getElementById("web-url-input").value = "https://example.com/docs";
+    doc.getElementById("web-url-title").value = "Example docs";
+    click(doc.querySelector(".web-window-dialog .dialog-done"));
+    await flush(60);
+    const urlNode = state().canvases[0].nodes.find((n) => n.type === "web" && n.source === "url");
+    check("R4: URL window node is created with source url", !!urlNode, JSON.stringify(state().canvases[0].nodes));
+    check("R4: URL window defaults to 480x360", !!urlNode && urlNode.width === 480 && urlNode.height === 360,
+      urlNode ? `${urlNode.width}x${urlNode.height}` : "no node");
+    check("R4: URL window keeps its title", !!urlNode && urlNode.title === "Example docs", urlNode?.title);
+    let urlCard = doc.querySelector(".canvas-node-web");
+    check("R4: URL window renders a web card", !!urlCard);
+    let urlFrame = urlCard?.querySelector("iframe");
+    check("R4: URL iframe src is the URL", !!urlFrame && urlFrame.src === "https://example.com/docs", urlFrame?.src);
+    check("R4: URL iframe sandbox allows scripts + same-origin + forms + popups + presentation",
+      urlFrame?.getAttribute("sandbox") === "allow-scripts allow-same-origin allow-forms allow-popups allow-presentation",
+      urlFrame?.getAttribute("sandbox"));
+    check("R4: URL iframe sandbox has no top-navigation token",
+      !!urlFrame && !/top-navigation/.test(urlFrame.getAttribute("sandbox") || ""), urlFrame?.getAttribute("sandbox"));
+    check("R4: URL card has an Open link to the URL",
+      !!urlCard?.querySelector(".canvas-web-open") && urlCard.querySelector(".canvas-web-open").href === "https://example.com/docs",
+      urlCard?.querySelector(".canvas-web-open")?.href);
+    check("R4: URL card has a reload button", !!urlCard?.querySelector(".canvas-web-reload"));
+    check("R4: URL card carries the framing fallback line",
+      !!urlCard?.querySelector(".canvas-web-fallback") &&
+      /doesn't allow embedding/.test(urlCard.querySelector(".canvas-web-fallback").textContent) &&
+      urlCard.querySelector(".canvas-web-fallback-link")?.href === "https://example.com/docs");
+    await flush(60);
+    check("R4: URL card is not flagged blocked (frame loaded in the harness)",
+      !!urlCard && !urlCard.classList.contains("is-blocked"));
+
+    // --- Reload swaps in a fresh iframe with the same src + sandbox ---
+    const oldFrame = urlFrame;
+    click(urlCard.querySelector(".canvas-web-reload"));
+    await flush(60);
+    urlCard = doc.querySelector(".canvas-node-web");
+    urlFrame = urlCard?.querySelector("iframe");
+    check("R4: reload replaces the iframe element", !!urlFrame && urlFrame !== oldFrame);
+    check("R4: reloaded iframe keeps src + sandbox",
+      urlFrame?.src === "https://example.com/docs" &&
+      urlFrame?.getAttribute("sandbox") === "allow-scripts allow-same-origin allow-forms allow-popups allow-presentation");
+
+    // --- HTML window: tab switch, add, srcdoc sandbox ---
+    click(doc.getElementById("add-web-node"));
+    await flush(60);
+    click(doc.querySelector('[data-web-tab="html"]'));
+    await flush(60);
+    check("R4: switching to Paste HTML shows the HTML panel and hides URL",
+      !doc.querySelector('[data-web-panel="html"]').hidden && doc.querySelector('[data-web-panel="url"]').hidden);
+    check("R4: HTML tab is active after switching",
+      doc.querySelector('[data-web-tab="html"]').classList.contains("is-active"));
+    doc.getElementById("web-html-title").value = "My mockup";
+    doc.getElementById("web-html-input").value = "<h1>Hi</h1><script>document.body.style.background='red'</script>";
+    click(doc.querySelector(".web-window-dialog .dialog-done"));
+    await flush(60);
+    const htmlNode = state().canvases[0].nodes.find((n) => n.type === "web" && n.source === "html");
+    check("R4: HTML window node is created with source html", !!htmlNode, JSON.stringify(state().canvases[0].nodes));
+    check("R4: HTML window defaults to 480x360", !!htmlNode && htmlNode.width === 480 && htmlNode.height === 360);
+    const htmlCard = [...doc.querySelectorAll(".canvas-node-web")].find((c) => c.querySelector("iframe")?.srcdoc);
+    check("R4: HTML window renders a web card", !!htmlCard);
+    const htmlFrame = htmlCard?.querySelector("iframe");
+    check("R4: srcdoc iframe sandbox is allow-scripts ONLY",
+      htmlFrame?.getAttribute("sandbox") === "allow-scripts", htmlFrame?.getAttribute("sandbox"));
+    check("R4: srcdoc iframe sandbox has no allow-same-origin",
+      !!htmlFrame && !/allow-same-origin/.test(htmlFrame.getAttribute("sandbox") || ""), htmlFrame?.getAttribute("sandbox"));
+    check("R4: srcdoc iframe carries the pasted HTML", htmlFrame?.srcdoc === "<h1>Hi</h1><script>document.body.style.background='red'</script>", htmlFrame?.srcdoc);
+    check("R4: HTML card has no Open link (nothing to open to)", !htmlCard?.querySelector(".canvas-web-open"));
+    check("R4: HTML card has a reload button", !!htmlCard?.querySelector(".canvas-web-reload"));
+    check("R4: HTML card has no framing fallback (srcdoc always renders)", !htmlCard?.querySelector(".canvas-web-fallback"));
+
+    // --- Link node gains "▶ Open live" and converts to a web node ---
+    click(doc.getElementById("add-link-node"));
+    await flush(60);
+    confirmDialog("https://example.org");
+    await flush(60);
+    const linkCard = [...doc.querySelectorAll(".canvas-node-link")].find((c) => c.querySelector(".canvas-web-link"));
+    check("R4: link node renders with an Open live action", !!linkCard?.querySelector(".canvas-open-live"));
+    click(linkCard.querySelector(".canvas-open-live"));
+    await flush(60);
+    const converted = state().canvases[0].nodes.find((n) => n.url === "https://example.org/");
+    check("R4: Open live converts the link node to a web node",
+      !!converted && converted.type === "web" && converted.source === "url",
+      JSON.stringify(converted));
+    check("R4: converted node titles itself from the hostname", converted?.title === "example.org", converted?.title);
+    check("R4: converted card renders a live iframe",
+      [...doc.querySelectorAll(".canvas-node-web")].some((c) => c.querySelector("iframe")?.src === "https://example.org/"));
+
+    // --- Move + resize via keyboard, like the other node types ---
+    let webCard = doc.querySelector(".canvas-node-web");
+    const movedNode = state().canvases[0].nodes.find((n) => n.id === webCard.dataset.nodeId);
+    const startX = movedNode.x;
+    const startW = movedNode.width;
+    webCard.dispatchEvent(new win.KeyboardEvent("keydown", { key: "ArrowRight", shiftKey: true, bubbles: true }));
+    await flush(60);
+    check("R4: web window moves with Shift+ArrowRight", movedNode.x === startX + 10, `${startX} -> ${movedNode.x}`);
+    webCard = doc.querySelector(`[data-node-id="${movedNode.id}"]`);
+    webCard.dispatchEvent(new win.KeyboardEvent("keydown", { key: "ArrowRight", altKey: true, bubbles: true }));
+    await flush(60);
+    check("R4: web window resizes with Alt+ArrowRight", movedNode.width === startW + 1, `${startW} -> ${movedNode.width}`);
+
+    // --- Persistence: all three web windows survive a reload ---
+    await flush(700);
+    const saved = JSON.parse(b.storageData["xPin.workspace.v1"]);
+    const savedWeb = saved.canvases[0].nodes.filter((n) => n.type === "web");
+    check("R4: three web windows are persisted", savedWeb.length === 3, `web=${savedWeb.length}`);
+    check("R4: persisted web windows keep source + content",
+      savedWeb.some((n) => n.source === "url" && n.url === "https://example.com/docs") &&
+      savedWeb.some((n) => n.source === "html" && n.html.includes("<h1>Hi</h1>")) &&
+      savedWeb.some((n) => n.source === "url" && n.url === "https://example.org/"));
+    const b2 = boot({ "xPin.workspace.v1": JSON.stringify(saved) });
+    simSandbox(b2);
+    await flush(120);
+    click(b2.doc.getElementById("canvas-nav"));
+    await flush(60);
+    check("R4: reloaded board still has three web cards",
+      b2.doc.querySelectorAll(".canvas-node-web").length === 3,
+      `cards=${b2.doc.querySelectorAll(".canvas-node-web").length}`);
+    check("R4: reloaded board renders three iframes with the right sandboxes",
+      b2.doc.querySelectorAll(".canvas-node-web iframe").length === 3 &&
+      [...b2.doc.querySelectorAll(".canvas-node-web iframe")].filter((f) => f.getAttribute("sandbox") === "allow-scripts").length === 1 &&
+      [...b2.doc.querySelectorAll(".canvas-node-web iframe")].filter((f) => /allow-same-origin/.test(f.getAttribute("sandbox") || "")).length === 2);
+    // --- Framing refusal: a same-origin frame the browser refuses degrades ---
+    // The harness fires each iframe's load on a timer; the microtask awaits
+    // below let the dialog's async handler create the frame first, so the
+    // refusal (contentDocument null) is in place before that timer fires —
+    // exactly what a real browser reports for an X-Frame-Options refusal.
+    click(doc.getElementById("add-web-node"));
+    await flush(60);
+    doc.getElementById("web-url-input").value = "https://refuses.example/";
+    click(doc.querySelector(".web-window-dialog .dialog-done"));
+    await Promise.resolve();
+    await Promise.resolve();
+    const refusedCard = [...doc.querySelectorAll(".canvas-node-web")]
+      .find((c) => c.querySelector("iframe")?.src === "https://refuses.example/");
+    const refusedFrame = refusedCard?.querySelector("iframe");
+    check("R4: refusal test frame exists", !!refusedFrame);
+    Object.defineProperty(refusedFrame, "contentDocument", { value: null, configurable: true });
+    await flush(60);
+    check("R4: a refused frame is flagged blocked", !!refusedCard?.classList.contains("is-blocked"));
+    check("R4: blocked card shows the embedding-refused box with an Open link",
+      !!refusedCard?.querySelector(".canvas-web-blocked") &&
+      /doesn't allow embedding/.test(refusedCard.querySelector(".canvas-web-blocked").textContent) &&
+      refusedCard.querySelector(".canvas-web-blocked a")?.href === "https://refuses.example/");
+    check("R4: blocked card keeps its reload button", !!refusedCard?.querySelector(".canvas-web-reload"));
+    click(refusedCard.querySelector(".canvas-web-reload"));
+    await flush(60);
+    check("R4: reload clears the blocked flag (fresh frame, fresh verdict)",
+      !refusedCard.classList.contains("is-blocked") &&
+      refusedCard.querySelector("iframe") !== refusedFrame &&
+      refusedCard.querySelector("iframe")?.src === "https://refuses.example/");
+    check("R4: no console errors", b.errors.length === 0, b.errors.slice(0, 3).join(" | "));
+    check("R4: reloaded boot has no console errors", b2.errors.length === 0, b2.errors.slice(0, 3).join(" | "));
+  }
+
+  /* R4 (validation): web nodes are validated on load — good ones survive, bad ones drop */
+  {
+    const seedBoot = boot(null);
+    await flush(120);
+    const seedWs = JSON.parse(seedBoot.storageData["xPin.workspace.v1"]);
+    seedWs.selectedCanvasId = "c-web";
+    seedWs.canvases = [{ id: "c-web", name: "Web board", nodes: [
+      { id: "w1", type: "web", source: "url", url: "https://example.com", title: "Example", x: 0, y: 0, width: 480, height: 360 },
+      { id: "w2", type: "web", source: "html", html: "<p>hi</p>", title: "Paste", x: 0, y: 0, width: 480, height: 360 },
+      { id: "w3", type: "web", source: "url", url: "javascript:alert(1)", x: 0, y: 0, width: 480, height: 360 },
+      { id: "w4", type: "web", source: "url", url: "ftp://example.com/x", x: 0, y: 0, width: 480, height: 360 },
+      { id: "w5", type: "web", source: "html", html: "x".repeat(100001), x: 0, y: 0, width: 480, height: 360 },
+      { id: "w6", type: "web", source: "url", url: "https://example.com/" + "a".repeat(2000), x: 0, y: 0, width: 480, height: 360 },
+      { id: "w7", type: "web", source: "bogus", x: 0, y: 0, width: 480, height: 360 },
+      { id: "w8", type: "web", x: 0, y: 0, width: 480, height: 360 },
+      { id: "w9", type: "weblink", source: "url", url: "https://example.com", x: 0, y: 0, width: 480, height: 360 }
+    ], edges: [] }];
+    const b = boot({ "xPin.workspace.v1": JSON.stringify(seedWs) });
+    simSandbox(b);
+    await flush(120);
+    const nodes = b.win.xPinDomain.getState().canvases.find((c) => c.id === "c-web").nodes;
+    check("R4: valid URL + HTML web nodes survive load", nodes.map((n) => n.id).join(",") === "w1,w2",
+      nodes.map((n) => n.id).join(","));
+    check("R4: javascript: URL web node is dropped", !nodes.some((n) => n.id === "w3"));
+    check("R4: ftp: URL web node is dropped", !nodes.some((n) => n.id === "w4"));
+    check("R4: oversize HTML web node is dropped", !nodes.some((n) => n.id === "w5"));
+    check("R4: oversize URL web node is dropped", !nodes.some((n) => n.id === "w6"));
+    check("R4: unknown source web node is dropped", !nodes.some((n) => n.id === "w7"));
+    check("R4: sourceless web node is dropped", !nodes.some((n) => n.id === "w8"));
+    check("R4: unknown node type is dropped", !nodes.some((n) => n.id === "w9"));
+    check("R4: surviving URL node keeps its normalized URL + title",
+      nodes.find((n) => n.id === "w1")?.url === "https://example.com/" &&
+      nodes.find((n) => n.id === "w1")?.title === "Example");
+    check("R4: surviving HTML node keeps its HTML",
+      nodes.find((n) => n.id === "w2")?.html === "<p>hi</p>");
+
+    // --- CSP + static sandbox audit ---
+    const html = fs.readFileSync(REPO + "/index.html", "utf8");
+    check("R4: CSP meta contains frame-src 'self' https:",
+      /frame-src 'self' https:/.test(html), (html.match(/frame-src[^"]*/) || [""])[0]);
+    check("R4: CSP meta no longer lists the old four-host allowlist",
+      !html.includes("youtube-nocookie.com") && !html.includes("form.typeform.com"));
+    const appSrc = fs.readFileSync(REPO + "/app.js", "utf8");
+    check("R4: no top-navigation token anywhere in app.js", !/allow-top-navigation/.test(appSrc));
+    check("R4: srcdoc sandbox is allow-scripts in source (never same-origin)",
+      appSrc.includes('frame.setAttribute("sandbox", "allow-scripts")'));
+    check("R4: URL sandbox string is exactly the five-token list",
+      appSrc.includes('"allow-scripts allow-same-origin allow-forms allow-popups allow-presentation"'));
+    check("R4: validation boot has no console errors", b.errors.length === 0, b.errors.slice(0, 3).join(" | "));
+  }
+
   /* report */
   const fails = results.filter((r) => !r.pass);
   console.log(`\n==== xPin smoke: ${results.length - fails.length}/${results.length} passed ====`);

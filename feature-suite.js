@@ -205,6 +205,8 @@
         settings: ["Workspace tools", "Make a safe portable copy, tune the canvas, or export a page."]
       };
       setTitle(...labels[view]);
+      // UX refresh P1 — the section accent follows the feature view.
+      host.onSectionChange?.(view);
       render();
       save();
     }
@@ -214,6 +216,9 @@
       active = null;
       featureState.activeView = null;
       section.hidden = true;
+      // UX refresh P1 — returning from a feature view restores the accent
+      // of wherever the user was (notes filter or canvas).
+      host.onSectionChange?.(host.currentSection?.() ?? "all");
       document.getElementById("notes-toolbar").hidden = host.getState().view === "canvas";
       document.getElementById("notes-layout").hidden = host.getState().view === "canvas";
       document.getElementById("canvas-view").hidden = host.getState().view !== "canvas";

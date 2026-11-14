@@ -1996,7 +1996,12 @@
       for (const [id, label] of tabDefs) {
         const button = el("button", `phase2-tab${currentTab === id ? " is-active" : ""}`, label);
         button.type = "button";
-        button.addEventListener("click", () => { currentTab = id; renderPanel(); });
+        button.addEventListener("click", () => {
+          currentTab = id;
+          // UX refresh P1 — the section accent follows the tab.
+          host.onSectionChange?.(id === "readlater" ? "readlater" : id === "flashcards" ? "flashcards" : "capture");
+          renderPanel();
+        });
         tabs.append(button);
       }
       view.append(tabs);
